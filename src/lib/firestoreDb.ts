@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -14,22 +15,26 @@ import {
   type Timestamp,
 } from 'firebase/firestore';
 import { auth, db } from './firebase.ts';
-import type {
-  ChargeType,
-  FaultCategory,
-  HeatingType,
-  PortalUser,
-  RoleInvite,
-  RollingFaultLogItem,
-  RollingHourlyLogItem,
-  RollingShiftRecord,
-  ShiftName,
-  SteelHeatRecord,
-  UserRole,
+import {
+  isSuperadminEmail,
+  SUPERADMIN_EMAIL,
+  type ChargeType,
+  type FaultCategory,
+  type HeatingType,
+  type PortalUser,
+  type RoleInvite,
+  type RollingFaultLogItem,
+  type RollingHourlyLogItem,
+  type RollingShiftRecord,
+  type ShiftName,
+  type SteelHeatRecord,
+  type UserRole,
 } from '../types/portal.ts';
 import { normalizeHourlyLogs } from './calculations.ts';
 
-const OWNER_ADMIN_EMAIL = 'arafathislam279@gmail.com';
+const OWNER_ADMIN_EMAIL = SUPERADMIN_EMAIL;
+const SUPERADMIN_PROTECTED_MSG =
+  'Superadmin account is permanently protected and cannot be modified or removed.';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_ROLES = new Set<UserRole>(['admin', 'rolling_operator', 'steel_operator', 'viewer']);
@@ -428,14 +433,10 @@ export async function ensurePortalUserInFirestore(
   let assignedRole: UserRole = emailLower === OWNER_ADMIN_EMAIL ? 'admin' : 'viewer';
   if (assignedRole !== 'admin') {
     try {
-      const inviteQ = query(
-        collection(db, 'roleInvites'),
-        where('email', '==', emailLower),
-        limit(1),
-      );
-      const inviteSnap = await getDocs(inviteQ);
-      if (!inviteSnap.empty) {
-        assignedRole = safeRole(inviteSnap.docs[0].data().role);
+      const inviteId = await inviteDocIdForEmail(emailLower);
+      const inviteDoc = await getDoc(doc(db, 'roleInvites', inviteId));
+      if (inviteDoc.exists() && inviteDoc.data().email === emailLower) {
+        assignedRole = safeRole(inviteDoc.data().role);
       }
     } catch {
       // Fall back to viewer if invite lookup fails
@@ -466,6 +467,50 @@ export async function ensurePortalUserInFirestore(
     role: assignedRole,
     createdAt: new Date().toISOString(),
   };
+}
+
+export async function checkManualVerificationStatus(email: string): Promise<{
+  approved: boolean;
+  error?: string;
+}> {
+  const emailLower = email.trim().toLowerCase();
+  if (!emailLower) return { approved: false };
+  try {
+    const idStr = await inviteDocIdForEmail(emailLower);
+    const ref = doc(db, 'roleInvites', idStr);
+    const snap = await getDocFromServer(ref);
+    if (!snap.exists()) {
+      return { approved: false };
+    }
+    const data = snap.data();
+    const isApproved =
+      String(data.email ?? '').trim().toLowerCase() === emailLower &&
+      data.manualVerified === true;
+    return { approved: isApproved };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('Manual verification check failed:', msg);
+    // Fall back to cache read only if server is temporarily offline
+    try {
+      const idStr = await inviteDocIdForEmail(emailLower);
+      const cached = await getDoc(doc(db, 'roleInvites', idStr));
+      if (cached.exists()) {
+        const data = cached.data();
+        const isApproved =
+          String(data.email ?? '').trim().toLowerCase() === emailLower &&
+          data.manualVerified === true;
+        return { approved: isApproved };
+      }
+    } catch {
+      // ignore fallback error
+    }
+    return { approved: false, error: msg };
+  }
+}
+
+export async function checkManualVerificationInFirestore(email: string): Promise<boolean> {
+  const result = await checkManualVerificationStatus(email);
+  return result.approved;
 }
 
 export async function loadDashboardFromFirestore(): Promise<{
@@ -762,6 +807,7 @@ export async function loadTeamFromFirestore(): Promise<{
       email: String(data.email ?? ''),
       role: safeRole(data.role),
       note: String(data.note ?? ''),
+      manualVerified: data.manualVerified === true,
       createdAt: timestampToIso(data.createdAt),
     };
   });
@@ -774,8 +820,12 @@ export async function upsertRoleInviteInFirestore(
   role: UserRole,
   note = '',
   recordId?: number,
+  manualVerified?: boolean,
 ): Promise<RoleInvite> {
   const emailLower = clampString(email, 255, '').toLowerCase();
+  if (isSuperadminEmail(emailLower)) {
+    throw new Error(SUPERADMIN_PROTECTED_MSG);
+  }
   const safeNote = clampString(note, 200, '');
   const idStr = await inviteDocIdForEmail(emailLower);
   const path = `roleInvites/${idStr}`;
@@ -789,12 +839,17 @@ export async function upsertRoleInviteInFirestore(
     handleFirestoreError(error, OperationType.GET, path);
   }
 
+  let resolvedManualVerified = manualVerified === true;
   if (snap.exists()) {
+    const existingData = snap.data();
+    resolvedManualVerified =
+      manualVerified !== undefined ? manualVerified : existingData.manualVerified === true;
     try {
       await updateDoc(ref, {
         role,
         note: safeNote,
         recordId: nextRecordId,
+        manualVerified: resolvedManualVerified,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
@@ -807,6 +862,7 @@ export async function upsertRoleInviteInFirestore(
         role,
         note: safeNote,
         recordId: nextRecordId,
+        manualVerified: resolvedManualVerified,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -815,22 +871,20 @@ export async function upsertRoleInviteInFirestore(
     }
   }
 
-  // Also update existing registered user doc (except owner admin)
-  if (emailLower !== OWNER_ADMIN_EMAIL) {
-    try {
-      const userSnap = await getDocs(
-        query(collection(db, 'users'), where('email', '==', emailLower), limit(1)),
-      );
-      if (!userSnap.empty) {
-        const uDoc = userSnap.docs[0];
-        await updateDoc(doc(db, 'users', uDoc.id), {
-          role,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch {
-      // Ignore if caller doesn't have matching user yet
+  // Also update existing registered user doc
+  try {
+    const userSnap = await getDocs(
+      query(collection(db, 'users'), where('email', '==', emailLower), limit(1)),
+    );
+    if (!userSnap.empty) {
+      const uDoc = userSnap.docs[0];
+      await updateDoc(doc(db, 'users', uDoc.id), {
+        role,
+        updatedAt: serverTimestamp(),
+      });
     }
+  } catch {
+    // Ignore if caller doesn't have matching user yet
   }
 
   return {
@@ -838,6 +892,7 @@ export async function upsertRoleInviteInFirestore(
     email: emailLower,
     role,
     note: safeNote,
+    manualVerified: resolvedManualVerified,
     createdAt: new Date().toISOString(),
   };
 }
@@ -847,8 +902,8 @@ export async function updateUserRoleInFirestore(
   newRole: UserRole,
   targetEmail: string,
 ): Promise<void> {
-  if (targetEmail.trim().toLowerCase() === OWNER_ADMIN_EMAIL && newRole !== 'admin') {
-    throw new Error('Primary company admin role cannot be removed.');
+  if (isSuperadminEmail(targetEmail)) {
+    throw new Error(SUPERADMIN_PROTECTED_MSG);
   }
   const path = `users/${targetUid}`;
   try {
@@ -862,6 +917,9 @@ export async function updateUserRoleInFirestore(
 }
 
 export async function deleteRoleInviteFromFirestore(email: string): Promise<void> {
+  if (isSuperadminEmail(email)) {
+    throw new Error(SUPERADMIN_PROTECTED_MSG);
+  }
   const idStr = await inviteDocIdForEmail(email);
   const path = `roleInvites/${idStr}`;
   try {

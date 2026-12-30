@@ -19,7 +19,7 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isSignedIn() {
+    function isEmailVerified() {
       return request.auth != null &&
         request.auth.token.email is string &&
         request.auth.token.email_verified == true;
@@ -29,8 +29,32 @@ service cloud.firestore {
       return request.auth.token.email.lower();
     }
 
+    function inviteDocIdForEmail(emailLower) {
+      return hashing.sha256(emailLower.toUtf8()).toHexString().lower();
+    }
+
+    function hasManualApprovalDoc(emailLower) {
+      let invitePath = /databases/$(database)/documents/roleInvites/$(inviteDocIdForEmail(emailLower));
+      return exists(invitePath) &&
+        get(invitePath).data.email == emailLower &&
+        ('manualVerified' in get(invitePath).data) &&
+        get(invitePath).data.manualVerified == true;
+    }
+
+    function isManuallyApproved() {
+      return request.auth != null &&
+        request.auth.token.email is string &&
+        hasManualApprovalDoc(authEmailLower());
+    }
+
+    function isSignedIn() {
+      return request.auth != null &&
+        request.auth.token.email is string &&
+        (isEmailVerified() || isManuallyApproved());
+    }
+
     function isOwnerAdmin() {
-      return isSignedIn() && authEmailLower() == 'arafathislam279@gmail.com';
+      return isEmailVerified() && authEmailLower() == 'arafathislam279@gmail.com';
     }
 
     function userDocPath(uid) {
@@ -63,10 +87,6 @@ service cloud.firestore {
 
     function canEditSteel() {
       return isOwnerAdmin() || (hasUserProfile() && (currentUserRole() == 'admin' || currentUserRole() == 'steel_operator'));
-    }
-
-    function inviteDocIdForEmail(emailLower) {
-      return hashing.sha256(emailLower.toUtf8()).toHexString().lower();
     }
 
     function hasMatchingInvite(emailLower, role) {
@@ -107,6 +127,7 @@ service cloud.firestore {
         isValidRole(data.role) &&
         data.note is string &&
         data.note.size() <= 200 &&
+        (!('manualVerified' in data) || data.manualVerified is bool) &&
         data.recordId is int &&
         data.recordId >= 0 &&
         data.createdAt is timestamp &&
@@ -263,9 +284,9 @@ service cloud.firestore {
           (request.auth.uid == userId &&
             incoming().role == existing().role &&
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'recordId', 'updatedAt'])) ||
-          // Action: Admin updates role or display name (owner admin cannot be demoted)
+          // Action: Admin updates role or display name (Superadmin account is permanently protected)
           (isAdmin() &&
-            (existing().email != 'arafathislam279@gmail.com' || incoming().role == 'admin') &&
+            existing().email != 'arafathislam279@gmail.com' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'recordId', 'updatedAt']))
         );
 
@@ -274,17 +295,19 @@ service cloud.firestore {
 
     // --- Collection: /roleInvites/{inviteId} (PII Isolated) ---
     match /roleInvites/{inviteId} {
-      allow get: if isSignedIn() &&
+      allow get: if request.auth != null &&
+        request.auth.token.email is string &&
         isValidId(inviteId) &&
-        (isAdmin() || (resource != null && existing().email == authEmailLower()));
+        (inviteId == inviteDocIdForEmail(authEmailLower()) || isAdmin());
       allow list: if isAdmin() || (isSignedIn() && existing().email == authEmailLower());
 
       allow create: if isSignedIn() &&
         isValidId(inviteId) &&
         isValidRoleInvite(incoming()) &&
         incoming().keys().hasAll(['email', 'role', 'note', 'recordId', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['email', 'role', 'note', 'recordId', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['email', 'role', 'note', 'recordId', 'manualVerified', 'createdAt', 'updatedAt']) &&
         inviteId == inviteDocIdForEmail(incoming().email) &&
+        incoming().email != 'arafathislam279@gmail.com' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         isAdmin();
@@ -293,12 +316,15 @@ service cloud.firestore {
         isValidId(inviteId) &&
         isValidRoleInvite(incoming()) &&
         incoming().email == existing().email &&
+        existing().email != 'arafathislam279@gmail.com' &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         isAdmin() &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'note', 'recordId', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'note', 'recordId', 'manualVerified', 'updatedAt']);
 
-      allow delete: if isAdmin() && isValidId(inviteId);
+      allow delete: if isAdmin() &&
+        isValidId(inviteId) &&
+        existing().email != 'arafathislam279@gmail.com';
     }
 
     // --- Collection: /rollingShifts/{shiftId} ---

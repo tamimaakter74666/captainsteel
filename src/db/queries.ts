@@ -8,20 +8,24 @@ import {
   steelHeats,
   users,
 } from './schema.ts';
-import type {
-  ChargeType,
-  FaultCategory,
-  HeatingType,
-  PortalUser,
-  RoleInvite,
-  RollingShiftRecord,
-  ShiftName,
-  SteelHeatRecord,
-  UserRole,
+import {
+  isSuperadminEmail,
+  SUPERADMIN_EMAIL,
+  type ChargeType,
+  type FaultCategory,
+  type HeatingType,
+  type PortalUser,
+  type RoleInvite,
+  type RollingShiftRecord,
+  type ShiftName,
+  type SteelHeatRecord,
+  type UserRole,
 } from '../types/portal.ts';
 import { normalizeHourlyLogs } from '../lib/calculations.ts';
 
-const OWNER_ADMIN_EMAIL = 'arafathislam279@gmail.com';
+const OWNER_ADMIN_EMAIL = SUPERADMIN_EMAIL;
+const SUPERADMIN_PROTECTED_MSG =
+  'Superadmin account is permanently protected and cannot be modified or removed.';
 
 function sanitizeDbError(context: string, error: unknown): Error {
   console.error(`Database error [${context}]:`, error);
@@ -161,8 +165,8 @@ export async function updateUserRole(userId: number, role: UserRole): Promise<Po
   try {
     const [target] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
     if (!target) return null;
-    if (target.email.toLowerCase() === OWNER_ADMIN_EMAIL && role !== 'admin') {
-      throw new Error('Primary company admin role cannot be removed.');
+    if (isSuperadminEmail(target.email)) {
+      throw new Error(SUPERADMIN_PROTECTED_MSG);
     }
     const [updated] = await db
       .update(users)
@@ -178,7 +182,7 @@ export async function updateUserRole(userId: number, role: UserRole): Promise<Po
       createdAt: updated.createdAt.toISOString(),
     };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('Primary company admin')) {
+    if (error instanceof Error && error.message.includes('Superadmin')) {
       throw error;
     }
     throw sanitizeDbError('updateUserRole', error);
@@ -191,6 +195,9 @@ export async function upsertRoleInvite(
   note = '',
 ): Promise<RoleInvite> {
   const normalizedEmail = email.trim().toLowerCase();
+  if (isSuperadminEmail(normalizedEmail)) {
+    throw new Error(SUPERADMIN_PROTECTED_MSG);
+  }
   try {
     const [invite] = await db
       .insert(roleInvites)
@@ -201,13 +208,11 @@ export async function upsertRoleInvite(
       })
       .returning();
 
-    // Also update existing user account if already registered (except owner admin)
-    if (normalizedEmail !== OWNER_ADMIN_EMAIL) {
-      await db
-        .update(users)
-        .set({ role, updatedAt: new Date() })
-        .where(eq(users.email, normalizedEmail));
-    }
+    // Also update existing user account if already registered
+    await db
+      .update(users)
+      .set({ role, updatedAt: new Date() })
+      .where(eq(users.email, normalizedEmail));
 
     return {
       id: invite.id,
@@ -223,12 +228,24 @@ export async function upsertRoleInvite(
 
 export async function deleteRoleInvite(inviteId: number): Promise<boolean> {
   try {
+    const [target] = await db
+      .select()
+      .from(roleInvites)
+      .where(eq(roleInvites.id, inviteId))
+      .limit(1);
+    if (!target) return false;
+    if (isSuperadminEmail(target.email)) {
+      throw new Error(SUPERADMIN_PROTECTED_MSG);
+    }
     const deleted = await db
       .delete(roleInvites)
       .where(eq(roleInvites.id, inviteId))
       .returning({ id: roleInvites.id });
     return deleted.length > 0;
   } catch (error) {
+    if (error instanceof Error && error.message.includes('Superadmin')) {
+      throw error;
+    }
     throw sanitizeDbError('deleteRoleInvite', error);
   }
 }

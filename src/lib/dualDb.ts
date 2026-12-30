@@ -18,12 +18,13 @@ import {
   type RollingShiftPayload,
   type SteelHeatPayload,
 } from './firestoreDb.ts';
-import type {
-  PortalUser,
-  RoleInvite,
-  RollingShiftRecord,
-  SteelHeatRecord,
-  UserRole,
+import {
+  isSuperadminEmail,
+  type PortalUser,
+  type RoleInvite,
+  type RollingShiftRecord,
+  type SteelHeatRecord,
+  type UserRole,
 } from '../types/portal.ts';
 
 type SyncErrorListener = (error: string | null) => void;
@@ -451,9 +452,24 @@ export async function fetchTeamDual(): Promise<{
 }> {
   const sqlRes = await callSqlApi<{ users: PortalUser[]; invites: RoleInvite[] }>('/api/team');
   if (sqlRes.ok && sqlRes.data) {
+    const sqlInvites = sqlRes.data.invites ?? [];
+    let mergedInvites = sqlInvites;
+    try {
+      const fsTeam = await loadTeamFromFirestore();
+      const verifiedByEmail = new Map<string, boolean>();
+      for (const fsInv of fsTeam.invites) {
+        verifiedByEmail.set(fsInv.email.trim().toLowerCase(), fsInv.manualVerified === true);
+      }
+      mergedInvites = sqlInvites.map((inv) => ({
+        ...inv,
+        manualVerified: verifiedByEmail.get(inv.email.trim().toLowerCase()) === true,
+      }));
+    } catch {
+      // Keep SQL invites if Firestore read is unavailable
+    }
     return {
       users: sqlRes.data.users ?? [],
-      invites: sqlRes.data.invites ?? [],
+      invites: mergedInvites,
     };
   }
   if (sqlRes.unavailable) {
@@ -466,24 +482,42 @@ export async function upsertRoleInviteDual(
   email: string,
   role: UserRole,
   note: string,
+  manualVerified?: boolean,
 ): Promise<RoleInvite> {
+  if (isSuperadminEmail(email)) {
+    throw new Error('Superadmin account is permanently protected and cannot be modified or removed.');
+  }
   const sqlRes = await callSqlApi<{ invite: RoleInvite }>('/api/team/invites', {
     method: 'POST',
     body: JSON.stringify({ email: email.trim(), role, note: note.trim() }),
   });
 
   if (sqlRes.ok && sqlRes.data?.invite) {
+    let resolvedManualVerified = false;
     try {
-      await upsertRoleInviteInFirestore(email, role, note, sqlRes.data.invite.id);
+      const mirrored = await upsertRoleInviteInFirestore(
+        email,
+        role,
+        note,
+        sqlRes.data.invite.id,
+        manualVerified,
+      );
+      resolvedManualVerified = mirrored.manualVerified === true;
       reportFirestoreSyncError(null);
     } catch (err) {
       reportFirestoreSyncError(err);
+      if (manualVerified !== undefined) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(
+          `Saved role in SQL, but failed to update manual verification in Firestore: ${msg}`,
+        );
+      }
     }
-    return sqlRes.data.invite;
+    return { ...sqlRes.data.invite, manualVerified: resolvedManualVerified };
   }
 
   if (sqlRes.unavailable) {
-    return upsertRoleInviteInFirestore(email, role, note);
+    return upsertRoleInviteInFirestore(email, role, note, undefined, manualVerified);
   }
 
   throw new Error(sqlRes.error || 'Failed to save role assignment.');
@@ -493,6 +527,9 @@ export async function updateUserRoleDual(
   user: PortalUser,
   newRole: UserRole,
 ): Promise<PortalUser> {
+  if (isSuperadminEmail(user.email)) {
+    throw new Error('Superadmin account is permanently protected and cannot be modified or removed.');
+  }
   const sqlRes = await callSqlApi<{ user: PortalUser }>(`/api/team/users/${user.id}/role`, {
     method: 'PATCH',
     body: JSON.stringify({ role: newRole }),
@@ -517,6 +554,9 @@ export async function updateUserRoleDual(
 }
 
 export async function deleteRoleInviteDual(invite: RoleInvite): Promise<void> {
+  if (isSuperadminEmail(invite.email)) {
+    throw new Error('Superadmin account is permanently protected and cannot be modified or removed.');
+  }
   const sqlRes = await callSqlApi(`/api/team/invites/${invite.id}`, { method: 'DELETE' });
 
   if (sqlRes.ok) {

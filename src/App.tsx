@@ -22,6 +22,10 @@ import {
   signUpWithEmailPassword,
 } from './lib/firebase.ts';
 import { fetchPortalSession, subscribeFirestoreSyncError } from './lib/dualDb.ts';
+import {
+  checkManualVerificationInFirestore,
+  checkManualVerificationStatus,
+} from './lib/firestoreDb.ts';
 import type {
   PortalLang,
   PortalUser,
@@ -56,6 +60,8 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [emailVerified, setEmailVerified] = useState(false);
+  const [manualVerified, setManualVerified] = useState(false);
+  const [checkingManualVerify, setCheckingManualVerify] = useState(false);
   const [portalUser, setPortalUser] = useState<PortalUser | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -97,19 +103,45 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
-      setEmailVerified(Boolean(user?.emailVerified));
-      setAuthReady(true);
+      const isEmailOk = Boolean(user?.emailVerified);
+      setEmailVerified(isEmailOk);
       if (!user) {
+        setManualVerified(false);
+        setCheckingManualVerify(false);
         setPortalUser(null);
         setRollingShifts([]);
         setSteelHeats([]);
+      } else if (!isEmailOk && user.email) {
+        const targetUid = user.uid;
+        const targetEmail = user.email;
+        setCheckingManualVerify(true);
+        void user
+          .getIdToken()
+          .catch(() => '')
+          .then(() => checkManualVerificationInFirestore(targetEmail))
+          .then((approved) => {
+            if (auth.currentUser?.uid === targetUid) {
+              setManualVerified(approved);
+            }
+          })
+          .finally(() => {
+            if (!auth.currentUser || auth.currentUser.uid === targetUid) {
+              setCheckingManualVerify(false);
+            }
+          });
+      } else {
+        setManualVerified(false);
+        setCheckingManualVerify(false);
       }
+      setAuthReady(true);
     });
     return unsubscribe;
   }, []);
 
+  const isAccessVerified = emailVerified || manualVerified;
+
   const loadPortalData = useCallback(async () => {
-    if (!auth.currentUser || !auth.currentUser.emailVerified) return;
+    if (!auth.currentUser || !isAccessVerified) return;
     setDataLoading(true);
     setDataError(null);
     try {
@@ -123,13 +155,13 @@ export default function App() {
     } finally {
       setDataLoading(false);
     }
-  }, []);
+  }, [isAccessVerified]);
 
   useEffect(() => {
-    if (authReady && firebaseUser && emailVerified) {
+    if (authReady && firebaseUser && isAccessVerified) {
       void loadPortalData();
     }
-  }, [authReady, firebaseUser, emailVerified, loadPortalData]);
+  }, [authReady, firebaseUser, isAccessVerified, loadPortalData]);
 
   const handleSignInGoogle = async () => {
     setAuthError(null);
@@ -144,7 +176,13 @@ export default function App() {
     setAuthError(null);
     try {
       const user = await signInWithEmailPassword(email, password);
-      setEmailVerified(Boolean(user.emailVerified));
+      const isEmailOk = Boolean(user.emailVerified);
+      setEmailVerified(isEmailOk);
+      if (!isEmailOk && user.email) {
+        await user.getIdToken();
+        const approved = await checkManualVerificationInFirestore(user.email);
+        setManualVerified(approved);
+      }
     } catch (err) {
       setAuthError(formatFirebaseAuthError(err, lang));
     }
@@ -154,7 +192,13 @@ export default function App() {
     setAuthError(null);
     try {
       const user = await signUpWithEmailPassword(email, password, fullName);
-      setEmailVerified(Boolean(user.emailVerified));
+      const isEmailOk = Boolean(user.emailVerified);
+      setEmailVerified(isEmailOk);
+      if (!isEmailOk && user.email) {
+        await user.getIdToken();
+        const approved = await checkManualVerificationInFirestore(user.email);
+        setManualVerified(approved);
+      }
     } catch (err) {
       setAuthError(formatFirebaseAuthError(err, lang));
     }
@@ -180,6 +224,17 @@ export default function App() {
       setEmailVerified(true);
       return true;
     }
+    if (user.email) {
+      await user.getIdToken(true);
+      const result = await checkManualVerificationStatus(user.email);
+      if (result.approved) {
+        setManualVerified(true);
+        return true;
+      }
+      if (result.error) {
+        throw new Error(result.error);
+      }
+    }
     return false;
   };
 
@@ -197,10 +252,12 @@ export default function App() {
     await logOut();
     setAuthError(null);
     setEmailVerified(false);
+    setManualVerified(false);
+    setCheckingManualVerify(false);
     setActiveTab('overview');
   };
 
-  if (!authReady) {
+  if (!authReady || checkingManualVerify) {
     return (
       <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center">
         <div className="text-sm text-slate-600">
@@ -225,7 +282,7 @@ export default function App() {
     );
   }
 
-  if (!emailVerified) {
+  if (!isAccessVerified) {
     return (
       <VerifyEmailScreen
         email={firebaseUser.email || ''}

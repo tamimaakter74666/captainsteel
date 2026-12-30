@@ -5,6 +5,12 @@ export type ChargeType = 'Hot Charging' | 'Reheat (বাত্তি)' | 'Both'
 export type FaultCategory = 'Other' | 'Mechanical' | 'Electrical' | 'Power Outage' | 'Setup';
 export type ShiftName = 'Day Shift' | 'Night Shift' | 'Shift A' | 'Shift B' | 'Shift C' | (string & {});
 
+export const SUPERADMIN_EMAIL = 'arafathislam279@gmail.com';
+
+export function isSuperadminEmail(email?: string | null): boolean {
+  return (email ?? '').trim().toLowerCase() === SUPERADMIN_EMAIL;
+}
+
 export interface PortalUser {
   id: number;
   uid: string;
@@ -19,6 +25,7 @@ export interface RoleInvite {
   email: string;
   role: UserRole;
   note: string;
+  manualVerified?: boolean;
   createdAt?: string;
 }
 

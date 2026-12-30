@@ -547,7 +547,7 @@ export function createApiApp(): express.Express {
         res.json({ user });
       } catch (error) {
         const msg = error instanceof Error ? error.message : 'Failed to update user role.';
-        res.status(400).json({ error: msg });
+        res.status(msg.includes('Superadmin') ? 403 : 400).json({ error: msg });
       }
     },
   );
@@ -571,6 +571,11 @@ export function createApiApp(): express.Express {
         );
         res.status(201).json({ invite });
       } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Failed to save role assignment.';
+        if (msg.includes('Superadmin')) {
+          res.status(403).json({ error: msg });
+          return;
+        }
         console.error('Role invite upsert failed:', error);
         res.status(500).json({ error: 'Failed to save role assignment.' });
       }
@@ -596,6 +601,11 @@ export function createApiApp(): express.Express {
         }
         res.json({ deleted: true });
       } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Failed to remove role assignment.';
+        if (msg.includes('Superadmin')) {
+          res.status(403).json({ error: msg });
+          return;
+        }
         console.error('Delete role invite failed:', error);
         res.status(500).json({ error: 'Failed to remove role assignment.' });
       }

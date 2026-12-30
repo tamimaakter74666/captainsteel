@@ -48,7 +48,7 @@
     },
     "RoleInvite": {
       "title": "RoleInvite",
-      "description": "Admin-created role pre-assignment matched by Google email on first sign-in.",
+      "description": "Admin-created role pre-assignment and optional manual email verification matched by lowercase email.",
       "type": "object",
       "properties": {
         "email": {
@@ -56,7 +56,7 @@
           "format": "email",
           "minLength": 3,
           "maxLength": 255,
-          "description": "Target lowercase Google email address (PII)."
+          "description": "Target lowercase email address (PII)."
         },
         "role": {
           "type": "string",
@@ -67,6 +67,10 @@
           "type": "string",
           "maxLength": 200,
           "description": "Optional admin label (e.g., Night Shift Foreman)."
+        },
+        "manualVerified": {
+          "type": "boolean",
+          "description": "Optional admin-controlled flag allowing login without clicking the email verification link."
         },
         "recordId": {
           "type": "integer",

@@ -709,19 +709,15 @@ export function VerifyEmailScreen({
             </div>
 
             <h2 className="mt-5 text-2xl font-bold tracking-tight text-slate-900">
-              {t(lang, 'Verify your email', 'আপনার ইমেইল ভেরিফাই করুন')}
+              {t(lang, 'Verification required', 'ভেরিফিকেশন প্রয়োজন')}
             </h2>
             <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-              {t(
-                lang,
-                `We sent a confirmation link to `,
-                `আমরা একটি ভেরিফিকেশন লিংক পাঠিয়েছি: `,
-              )}
+              {t(lang, 'Confirm ', 'আপনার অ্যাকাউন্ট ')}
               <span className="font-semibold text-slate-900 break-all">{email}</span>
               {t(
                 lang,
-                `. Click the link to activate your account and enter the portal.`,
-                `। অ্যাকাউন্ট সক্রিয় করে পোর্টালে প্রবেশ করতে লিংকটিতে ক্লিক করুন।`,
+                ' by clicking the link sent to your inbox, or ask your Admin to click “Verify Manually” inside Team & Access.',
+                ' ভেরিফাই করতে ইনবক্সের লিংকে ক্লিক করুন অথবা অ্যাডমিনকে বলুন টিম ও অ্যাক্সেস থেকে ম্যানুয়ালি ভেরিফাই করে দিতে।',
               )}
             </p>
 
@@ -756,7 +752,7 @@ export function VerifyEmailScreen({
                 <span>
                   {checking
                     ? t(lang, 'Checking...', 'যাচাই হচ্ছে...')
-                    : t(lang, 'I verified — Continue', 'ভেরিফাই হয়েছে — প্রবেশ করুন')}
+                    : t(lang, 'Check verification — Continue', 'ভেরিফাই যাচাই করুন — প্রবেশ করুন')}
                 </span>
               </button>
 
