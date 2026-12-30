@@ -1,0 +1,6 @@
+{
+  "name": "Captain Steel & Re-Rolling Mills Portal",
+  "description": "Integrated production data entry and executive reporting portal for Rolling Mills and Steel Mills furnace operations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
