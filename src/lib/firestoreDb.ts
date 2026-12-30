@@ -205,7 +205,7 @@ export interface SteelHeatPayload {
   supervisor?: string;
 }
 
-function sanitizeRollingPayload(input: RollingShiftPayload, recordId: number, createdByUid: string) {
+export function sanitizeRollingPayload(input: RollingShiftPayload, recordId: number, createdByUid: string) {
   const normalizedHourly = normalizeHourlyLogs(
     (input.hourlyLogs ?? []).slice(0, 96).map((h, idx) => ({
       slotOrder: idx,
@@ -257,7 +257,7 @@ function sanitizeRollingPayload(input: RollingShiftPayload, recordId: number, cr
   };
 }
 
-function sanitizeSteelPayload(input: SteelHeatPayload, recordId: number, createdByUid: string) {
+export function sanitizeSteelPayload(input: SteelHeatPayload, recordId: number, createdByUid: string) {
   const totalWeightKg = clampNumber(input.totalWeightKg, 1, 500000, 1);
   const totalMt = totalWeightKg / 1000;
   const unitsTotal = clampNumber(input.electricityUnitsTotal, 0, 500000, 0);
@@ -515,6 +515,7 @@ export async function saveRollingShiftToFirestore(
   input: RollingShiftPayload,
   recordId: number,
   isUpdate: boolean,
+  knownExists?: boolean,
 ): Promise<RollingShiftRecord> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Authentication required.');
@@ -524,30 +525,47 @@ export async function saveRollingShiftToFirestore(
   const ref = doc(db, 'rollingShifts', idStr);
   const payload = sanitizeRollingPayload(input, recordId, uid);
 
-  if (isUpdate) {
-    let snap;
-    try {
-      snap = await getDoc(ref);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-    if (snap.exists()) {
+  if (isUpdate && knownExists !== false) {
+    if (knownExists === true) {
       const { createdByUid: _ignored, ...updatable } = payload;
       try {
         await updateDoc(ref, {
           ...updatable,
           updatedAt: serverTimestamp(),
         });
+        const nowIso = new Date().toISOString();
+        return mapRollingDoc(idStr, { ...payload, createdAt: nowIso, updatedAt: nowIso });
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!msg.toLowerCase().includes('no document to update') && !msg.toLowerCase().includes('not-found')) {
+          handleFirestoreError(error, OperationType.UPDATE, path);
+        }
       }
-      const existingData = snap.data();
-      return mapRollingDoc(idStr, {
-        ...existingData,
-        ...updatable,
-        createdAt: existingData.createdAt,
-        updatedAt: new Date().toISOString(),
-      });
+    } else {
+      let snap;
+      try {
+        snap = await getDoc(ref);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+      if (snap.exists()) {
+        const { createdByUid: _ignored, ...updatable } = payload;
+        try {
+          await updateDoc(ref, {
+            ...updatable,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, path);
+        }
+        const existingData = snap.data();
+        return mapRollingDoc(idStr, {
+          ...existingData,
+          ...updatable,
+          createdAt: existingData.createdAt,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     }
   }
 
@@ -604,6 +622,7 @@ export async function saveSteelHeatToFirestore(
   input: SteelHeatPayload,
   recordId: number,
   isUpdate: boolean,
+  knownExists?: boolean,
 ): Promise<SteelHeatRecord> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Authentication required.');
@@ -613,30 +632,47 @@ export async function saveSteelHeatToFirestore(
   const ref = doc(db, 'steelHeats', idStr);
   const payload = sanitizeSteelPayload(input, recordId, uid);
 
-  if (isUpdate) {
-    let snap;
-    try {
-      snap = await getDoc(ref);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.GET, path);
-    }
-    if (snap.exists()) {
+  if (isUpdate && knownExists !== false) {
+    if (knownExists === true) {
       const { createdByUid: _ignored, ...updatable } = payload;
       try {
         await updateDoc(ref, {
           ...updatable,
           updatedAt: serverTimestamp(),
         });
+        const nowIso = new Date().toISOString();
+        return mapSteelDoc(idStr, { ...payload, createdAt: nowIso, updatedAt: nowIso });
       } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, path);
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!msg.toLowerCase().includes('no document to update') && !msg.toLowerCase().includes('not-found')) {
+          handleFirestoreError(error, OperationType.UPDATE, path);
+        }
       }
-      const existingData = snap.data();
-      return mapSteelDoc(idStr, {
-        ...existingData,
-        ...updatable,
-        createdAt: existingData.createdAt,
-        updatedAt: new Date().toISOString(),
-      });
+    } else {
+      let snap;
+      try {
+        snap = await getDoc(ref);
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+      if (snap.exists()) {
+        const { createdByUid: _ignored, ...updatable } = payload;
+        try {
+          await updateDoc(ref, {
+            ...updatable,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, path);
+        }
+        const existingData = snap.data();
+        return mapSteelDoc(idStr, {
+          ...existingData,
+          ...updatable,
+          createdAt: existingData.createdAt,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     }
   }
 

@@ -9,6 +9,8 @@ import {
   importSteelHeatsToFirestore,
   loadDashboardFromFirestore,
   loadTeamFromFirestore,
+  sanitizeRollingPayload,
+  sanitizeSteelPayload,
   saveRollingShiftToFirestore,
   saveSteelHeatToFirestore,
   updateUserRoleInFirestore,
@@ -23,6 +25,107 @@ import type {
   SteelHeatRecord,
   UserRole,
 } from '../types/portal.ts';
+
+type SyncErrorListener = (error: string | null) => void;
+const syncErrorListeners = new Set<SyncErrorListener>();
+let lastFirestoreSyncError: string | null = null;
+let autoSyncInFlight = false;
+
+export function subscribeFirestoreSyncError(listener: SyncErrorListener): () => void {
+  syncErrorListeners.add(listener);
+  listener(lastFirestoreSyncError);
+  return () => {
+    syncErrorListeners.delete(listener);
+  };
+}
+
+function formatFirestoreSyncError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: string; operationType?: string; path?: string | null };
+    if (parsed && parsed.error) {
+      const target = parsed.path ? ` (${parsed.operationType ?? 'sync'} ${parsed.path})` : '';
+      return `Firestore sync failed${target}: ${parsed.error}`;
+    }
+  } catch {
+    // not JSON
+  }
+  return `Firestore sync failed: ${raw}`;
+}
+
+function reportFirestoreSyncError(err: unknown | null): void {
+  lastFirestoreSyncError = err === null ? null : formatFirestoreSyncError(err);
+  if (err !== null) {
+    console.error(lastFirestoreSyncError);
+  }
+  for (const listener of syncErrorListeners) {
+    listener(lastFirestoreSyncError);
+  }
+}
+
+function toRollingPayload(s: RollingShiftRecord): RollingShiftPayload {
+  return {
+    shiftDate: s.shiftDate,
+    productSize: s.productSize,
+    startTime: s.startTime,
+    endTime: s.endTime,
+    slotDurationMin: s.slotDurationMin,
+    chargeType: s.chargeType,
+    initialBilletWeightKg: s.initialBilletWeightKg,
+    hotBurningLossPct: s.hotBurningLossPct,
+    reheatBurningLossPct: s.reheatBurningLossPct,
+    headTailLossKg: s.headTailLossKg,
+    coldShearLossPct: s.coldShearLossPct,
+    notes: s.notes,
+    hourlyLogs: s.hourlyLogs,
+    faultLogs: s.faultLogs,
+  };
+}
+
+function toSteelPayload(h: SteelHeatRecord): SteelHeatPayload {
+  return {
+    heatDate: h.heatDate,
+    dayBn: h.dayBn,
+    heatNumber: h.heatNumber,
+    patchingLife: h.patchingLife,
+    shiftName: h.shiftName,
+    startTime: h.startTime,
+    endTime: h.endTime,
+    durationMin: h.durationMin,
+    billetFt: h.billetFt,
+    fieldPcs: h.fieldPcs,
+    hotChargingPcs: h.hotChargingPcs,
+    totalWeightKg: h.totalWeightKg,
+    burningLossPct: h.burningLossPct,
+    electricityUnitsTotal: h.electricityUnitsTotal,
+    electricityKwhPerMt: h.electricityKwhPerMt,
+    chemicalKgTotal: h.chemicalKgTotal,
+    chemicalGPerKg: h.chemicalGPerKg,
+    malLossKg: h.malLossKg,
+    ladleReturnKg: h.ladleReturnKg,
+    loadKw: h.loadKw,
+    notes: h.notes,
+    supervisor: h.supervisor,
+  };
+}
+
+function rollingFingerprint(s: RollingShiftRecord): string {
+  const { createdByUid: _ignored, ...comparable } = sanitizeRollingPayload(
+    toRollingPayload(s),
+    s.id,
+    '',
+  );
+  return JSON.stringify(comparable);
+}
+
+function steelFingerprint(h: SteelHeatRecord): string {
+  const { createdByUid: _ignored, ...comparable } = sanitizeSteelPayload(
+    toSteelPayload(h),
+    h.id,
+    '',
+  );
+  return JSON.stringify(comparable);
+}
 
 interface SqlResult<T = Record<string, any>> {
   ok: boolean;
@@ -84,7 +187,7 @@ export async function fetchPortalSession(): Promise<{
 }> {
   // Always ensure user exists in Firestore so Firestore rules recognize the portal member
   const fsUserPromise = ensurePortalUserInFirestore().catch((err) => {
-    console.warn('Firestore user profile check skipped:', err);
+    reportFirestoreSyncError(err);
     return null;
   });
 
@@ -95,17 +198,44 @@ export async function fetchPortalSession(): Promise<{
     ),
   ]);
 
-  const fsUser = await fsUserPromise;
+  let fsUser = await fsUserPromise;
 
   if (meRes.ok && dashRes.ok && meRes.data?.user && dashRes.data) {
-    // Sync SQL recordId to Firestore profile in background if changed
-    if (fsUser && fsUser.id !== meRes.data.user.id) {
-      void ensurePortalUserInFirestore(meRes.data.user.id).catch(() => {});
+    const sqlUser = meRes.data.user;
+    const rollingShifts = dashRes.data.rollingShifts ?? [];
+    const steelHeats = dashRes.data.steelHeats ?? [];
+
+    // Sync SQL recordId to Firestore profile if needed
+    if (!fsUser || fsUser.id !== sqlUser.id) {
+      try {
+        fsUser = await ensurePortalUserInFirestore(sqlUser.id);
+      } catch (err) {
+        reportFirestoreSyncError(err);
+      }
     }
+
+    // Automatically mirror any missing or modified SQL records into Firestore (delta sync: 0 writes if already synced)
+    if (fsUser && sqlUser.role !== 'viewer' && !autoSyncInFlight) {
+      autoSyncInFlight = true;
+      void syncSqlSnapshotToFirestore(rollingShifts, steelHeats, {
+        role: sqlUser.role,
+        force: false,
+      })
+        .then(() => {
+          reportFirestoreSyncError(null);
+        })
+        .catch((err) => {
+          reportFirestoreSyncError(err);
+        })
+        .finally(() => {
+          autoSyncInFlight = false;
+        });
+    }
+
     return {
-      user: meRes.data.user,
-      rollingShifts: dashRes.data.rollingShifts ?? [],
-      steelHeats: dashRes.data.steelHeats ?? [],
+      user: sqlUser,
+      rollingShifts,
+      steelHeats,
       activeSource: fsUser ? 'both' : 'sql',
     };
   }
@@ -141,9 +271,11 @@ export async function saveRollingShiftDual(
     const saved = sqlRes.data.shift;
     // Mirror to Firestore so both databases stay in sync
     try {
+      await ensurePortalUserInFirestore();
       await saveRollingShiftToFirestore(payload, saved.id, !isCreate);
+      reportFirestoreSyncError(null);
     } catch (err) {
-      console.warn('Firestore mirror warning (rolling shift saved in SQL):', err);
+      reportFirestoreSyncError(err);
     }
     return saved;
   }
@@ -162,8 +294,9 @@ export async function deleteRollingShiftDual(shiftId: number): Promise<void> {
   if (sqlRes.ok) {
     try {
       await deleteRollingShiftFromFirestore(shiftId);
+      reportFirestoreSyncError(null);
     } catch (err) {
-      console.warn('Firestore mirror delete warning (rolling shift deleted in SQL):', err);
+      reportFirestoreSyncError(err);
     }
     return;
   }
@@ -188,11 +321,21 @@ export async function importRollingShiftsDual(
   );
 
   if (sqlRes.ok && sqlRes.data) {
-    // Mirror imported shifts into Firestore
+    // Mirror using real SQL IDs so updates/deletes stay aligned across both databases
     try {
-      await importRollingShiftsToFirestore(shifts);
+      const latestDash = await callSqlApi<{
+        rollingShifts: RollingShiftRecord[];
+        steelHeats: SteelHeatRecord[];
+      }>('/api/dashboard');
+      if (latestDash.ok && latestDash.data) {
+        await syncSqlSnapshotToFirestore(latestDash.data.rollingShifts ?? [], [], {
+          role: 'rolling_operator',
+          force: false,
+        });
+        reportFirestoreSyncError(null);
+      }
     } catch (err) {
-      console.warn('Firestore mirror import warning (rolling shifts):', err);
+      reportFirestoreSyncError(err);
     }
     return {
       insertedCount: sqlRes.data.insertedCount ?? 0,
@@ -223,9 +366,11 @@ export async function saveSteelHeatDual(
   if (sqlRes.ok && sqlRes.data?.heat) {
     const saved = sqlRes.data.heat;
     try {
+      await ensurePortalUserInFirestore();
       await saveSteelHeatToFirestore(payload, saved.id, !isCreate);
+      reportFirestoreSyncError(null);
     } catch (err) {
-      console.warn('Firestore mirror warning (steel heat saved in SQL):', err);
+      reportFirestoreSyncError(err);
     }
     return saved;
   }
@@ -244,8 +389,9 @@ export async function deleteSteelHeatDual(heatId: number): Promise<void> {
   if (sqlRes.ok) {
     try {
       await deleteSteelHeatFromFirestore(heatId);
+      reportFirestoreSyncError(null);
     } catch (err) {
-      console.warn('Firestore mirror delete warning (steel heat deleted in SQL):', err);
+      reportFirestoreSyncError(err);
     }
     return;
   }
@@ -270,10 +416,21 @@ export async function importSteelHeatsDual(
   );
 
   if (sqlRes.ok && sqlRes.data) {
+    // Mirror using real SQL IDs so updates/deletes stay aligned across both databases
     try {
-      await importSteelHeatsToFirestore(heats);
+      const latestDash = await callSqlApi<{
+        rollingShifts: RollingShiftRecord[];
+        steelHeats: SteelHeatRecord[];
+      }>('/api/dashboard');
+      if (latestDash.ok && latestDash.data) {
+        await syncSqlSnapshotToFirestore([], latestDash.data.steelHeats ?? [], {
+          role: 'steel_operator',
+          force: false,
+        });
+        reportFirestoreSyncError(null);
+      }
     } catch (err) {
-      console.warn('Firestore mirror import warning (steel heats):', err);
+      reportFirestoreSyncError(err);
     }
     return {
       insertedCount: sqlRes.data.insertedCount ?? 0,
@@ -318,8 +475,9 @@ export async function upsertRoleInviteDual(
   if (sqlRes.ok && sqlRes.data?.invite) {
     try {
       await upsertRoleInviteInFirestore(email, role, note, sqlRes.data.invite.id);
+      reportFirestoreSyncError(null);
     } catch (err) {
-      console.warn('Firestore mirror warning (role invite):', err);
+      reportFirestoreSyncError(err);
     }
     return sqlRes.data.invite;
   }
@@ -343,8 +501,9 @@ export async function updateUserRoleDual(
   if (sqlRes.ok && sqlRes.data?.user) {
     try {
       await updateUserRoleInFirestore(user.uid, newRole, user.email);
+      reportFirestoreSyncError(null);
     } catch (err) {
-      console.warn('Firestore mirror warning (user role update):', err);
+      reportFirestoreSyncError(err);
     }
     return sqlRes.data.user;
   }
@@ -363,8 +522,9 @@ export async function deleteRoleInviteDual(invite: RoleInvite): Promise<void> {
   if (sqlRes.ok) {
     try {
       await deleteRoleInviteFromFirestore(invite.email);
+      reportFirestoreSyncError(null);
     } catch (err) {
-      console.warn('Firestore mirror warning (delete invite):', err);
+      reportFirestoreSyncError(err);
     }
     return;
   }
@@ -380,64 +540,75 @@ export async function deleteRoleInviteDual(invite: RoleInvite): Promise<void> {
 export async function syncSqlSnapshotToFirestore(
   rollingShifts: RollingShiftRecord[],
   steelHeats: SteelHeatRecord[],
-): Promise<{ rollingCount: number; steelCount: number }> {
+  options: { role?: UserRole; invites?: RoleInvite[]; force?: boolean } = {},
+): Promise<{
+  rollingCount: number;
+  steelCount: number;
+  inviteCount: number;
+  unchangedCount: number;
+}> {
+  const role = options.role ?? 'admin';
+  const canRolling = role === 'admin' || role === 'rolling_operator';
+  const canSteel = role === 'admin' || role === 'steel_operator';
+  const canInvites = role === 'admin' && Array.isArray(options.invites) && options.invites.length > 0;
+  const force = options.force === true;
+
+  if (!canRolling && !canSteel && !canInvites) {
+    return { rollingCount: 0, steelCount: 0, inviteCount: 0, unchangedCount: 0 };
+  }
+
+  await ensurePortalUserInFirestore();
+
+  const existing = await loadDashboardFromFirestore();
+  const existingRollingMap = new Map<number, string>();
+  for (const r of existing.rollingShifts) {
+    existingRollingMap.set(r.id, rollingFingerprint(r));
+  }
+  const existingSteelMap = new Map<number, string>();
+  for (const h of existing.steelHeats) {
+    existingSteelMap.set(h.id, steelFingerprint(h));
+  }
+
   let rollingCount = 0;
   let steelCount = 0;
-  for (const s of rollingShifts.slice(0, 100)) {
-    await saveRollingShiftToFirestore(
-      {
-        shiftDate: s.shiftDate,
-        productSize: s.productSize,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        slotDurationMin: s.slotDurationMin,
-        chargeType: s.chargeType,
-        initialBilletWeightKg: s.initialBilletWeightKg,
-        hotBurningLossPct: s.hotBurningLossPct,
-        reheatBurningLossPct: s.reheatBurningLossPct,
-        headTailLossKg: s.headTailLossKg,
-        coldShearLossPct: s.coldShearLossPct,
-        notes: s.notes,
-        hourlyLogs: s.hourlyLogs,
-        faultLogs: s.faultLogs,
-      },
-      s.id,
-      true,
-    );
-    rollingCount += 1;
+  let inviteCount = 0;
+  let unchangedCount = 0;
+
+  if (canRolling) {
+    for (const s of rollingShifts.slice(0, 100)) {
+      const prevFp = existingRollingMap.get(s.id);
+      const existsInFs = prevFp !== undefined;
+      if (!force && existsInFs && prevFp === rollingFingerprint(s)) {
+        unchangedCount += 1;
+        continue;
+      }
+      await saveRollingShiftToFirestore(toRollingPayload(s), s.id, existsInFs, existsInFs);
+      rollingCount += 1;
+    }
   }
-  for (const h of steelHeats.slice(0, 500)) {
-    await saveSteelHeatToFirestore(
-      {
-        heatDate: h.heatDate,
-        dayBn: h.dayBn,
-        heatNumber: h.heatNumber,
-        patchingLife: h.patchingLife,
-        shiftName: h.shiftName,
-        startTime: h.startTime,
-        endTime: h.endTime,
-        durationMin: h.durationMin,
-        billetFt: h.billetFt,
-        fieldPcs: h.fieldPcs,
-        hotChargingPcs: h.hotChargingPcs,
-        totalWeightKg: h.totalWeightKg,
-        burningLossPct: h.burningLossPct,
-        electricityUnitsTotal: h.electricityUnitsTotal,
-        electricityKwhPerMt: h.electricityKwhPerMt,
-        chemicalKgTotal: h.chemicalKgTotal,
-        chemicalGPerKg: h.chemicalGPerKg,
-        malLossKg: h.malLossKg,
-        ladleReturnKg: h.ladleReturnKg,
-        loadKw: h.loadKw,
-        notes: h.notes,
-        supervisor: h.supervisor,
-      },
-      h.id,
-      true,
-    );
-    steelCount += 1;
+
+  if (canSteel) {
+    for (const h of steelHeats.slice(0, 500)) {
+      const prevFp = existingSteelMap.get(h.id);
+      const existsInFs = prevFp !== undefined;
+      if (!force && existsInFs && prevFp === steelFingerprint(h)) {
+        unchangedCount += 1;
+        continue;
+      }
+      await saveSteelHeatToFirestore(toSteelPayload(h), h.id, existsInFs, existsInFs);
+      steelCount += 1;
+    }
   }
-  return { rollingCount, steelCount };
+
+  if (canInvites && options.invites) {
+    for (const inv of options.invites.slice(0, 200)) {
+      await upsertRoleInviteInFirestore(inv.email, inv.role, inv.note, inv.id);
+      inviteCount += 1;
+    }
+  }
+
+  reportFirestoreSyncError(null);
+  return { rollingCount, steelCount, inviteCount, unchangedCount };
 }
 
 export { readApiJson };

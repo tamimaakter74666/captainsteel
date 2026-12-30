@@ -11,8 +11,17 @@ import {
   Sheet,
   Users,
 } from 'lucide-react';
-import { auth, logOut, signInWithGoogle } from './lib/firebase.ts';
-import { fetchPortalSession } from './lib/dualDb.ts';
+import {
+  auth,
+  formatFirebaseAuthError,
+  logOut,
+  resendVerificationEmail,
+  resetPasswordWithEmail,
+  signInWithEmailPassword,
+  signInWithGoogle,
+  signUpWithEmailPassword,
+} from './lib/firebase.ts';
+import { fetchPortalSession, subscribeFirestoreSyncError } from './lib/dualDb.ts';
 import type {
   PortalLang,
   PortalUser,
@@ -20,7 +29,7 @@ import type {
   SteelHeatRecord,
 } from './types/portal.ts';
 import { ROLE_LABELS, t } from './lib/i18n.ts';
-import { SignInScreen } from './components/SignInScreen.tsx';
+import { SignInScreen, VerifyEmailScreen } from './components/SignInScreen.tsx';
 import { ExecutiveView } from './components/ExecutiveView.tsx';
 
 const SteelMillsView = lazy(() =>
@@ -46,6 +55,7 @@ type NavTab = 'overview' | 'steel' | 'rolling' | 'compare' | 'team';
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [emailVerified, setEmailVerified] = useState(false);
   const [portalUser, setPortalUser] = useState<PortalUser | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -66,6 +76,11 @@ export default function App() {
   const [selectedMainDate, setSelectedMainDate] = useState<string>('all');
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeFirestoreSyncError(setSyncError);
+  }, []);
 
   const toggleLang = () => {
     setLang((prev) => {
@@ -82,6 +97,7 @@ export default function App() {
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
+      setEmailVerified(Boolean(user?.emailVerified));
       setAuthReady(true);
       if (!user) {
         setPortalUser(null);
@@ -93,7 +109,7 @@ export default function App() {
   }, []);
 
   const loadPortalData = useCallback(async () => {
-    if (!auth.currentUser) return;
+    if (!auth.currentUser || !auth.currentUser.emailVerified) return;
     setDataLoading(true);
     setDataError(null);
     try {
@@ -110,31 +126,86 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (authReady && firebaseUser) {
+    if (authReady && firebaseUser && emailVerified) {
       void loadPortalData();
     }
-  }, [authReady, firebaseUser, loadPortalData]);
+  }, [authReady, firebaseUser, emailVerified, loadPortalData]);
 
-  const handleSignIn = async () => {
+  const handleSignInGoogle = async () => {
     setAuthError(null);
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.';
-      setAuthError(msg);
+      setAuthError(formatFirebaseAuthError(err, lang));
+    }
+  };
+
+  const handleSignInEmail = async (email: string, password: string) => {
+    setAuthError(null);
+    try {
+      const user = await signInWithEmailPassword(email, password);
+      setEmailVerified(Boolean(user.emailVerified));
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err, lang));
+    }
+  };
+
+  const handleSignUpEmail = async (email: string, password: string, fullName: string) => {
+    setAuthError(null);
+    try {
+      const user = await signUpWithEmailPassword(email, password, fullName);
+      setEmailVerified(Boolean(user.emailVerified));
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err, lang));
+    }
+  };
+
+  const handleResetPassword = async (email: string) => {
+    setAuthError(null);
+    try {
+      await resetPasswordWithEmail(email);
+    } catch (err) {
+      const formatted = formatFirebaseAuthError(err, lang);
+      setAuthError(formatted);
+      throw new Error(formatted);
+    }
+  };
+
+  const handleCheckVerified = async (): Promise<boolean> => {
+    const user = auth.currentUser;
+    if (!user) return false;
+    await user.reload();
+    if (user.emailVerified) {
+      await user.getIdToken(true);
+      setEmailVerified(true);
+      return true;
+    }
+    return false;
+  };
+
+  const handleResendVerification = async (): Promise<void> => {
+    const user = auth.currentUser;
+    if (!user) return;
+    try {
+      await resendVerificationEmail(user);
+    } catch (err) {
+      throw new Error(formatFirebaseAuthError(err, lang));
     }
   };
 
   const handleSignOut = async () => {
     await logOut();
+    setAuthError(null);
+    setEmailVerified(false);
     setActiveTab('overview');
   };
 
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center">
-        <div className="text-sm text-slate-600">Loading portal...</div>
+        <div className="text-sm text-slate-600">
+          {t(lang, 'Loading portal...', 'পোর্টাল লোড হচ্ছে...')}
+        </div>
       </div>
     );
   }
@@ -142,10 +213,27 @@ export default function App() {
   if (!firebaseUser) {
     return (
       <SignInScreen
-        onSignIn={handleSignIn}
+        onSignInGoogle={handleSignInGoogle}
+        onSignInEmail={handleSignInEmail}
+        onSignUpEmail={handleSignUpEmail}
+        onResetPassword={handleResetPassword}
+        onClearError={() => setAuthError(null)}
         lang={lang}
         onToggleLang={toggleLang}
         authError={authError}
+      />
+    );
+  }
+
+  if (!emailVerified) {
+    return (
+      <VerifyEmailScreen
+        email={firebaseUser.email || ''}
+        lang={lang}
+        onToggleLang={toggleLang}
+        onCheckVerified={handleCheckVerified}
+        onResendEmail={handleResendVerification}
+        onSignOut={handleSignOut}
       />
     );
   }
@@ -305,9 +393,9 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-0 sm:px-6 lg:px-8 pt-2 pb-16 md:py-5 space-y-3 md:space-y-4">
-        {dataError && (
+        {(dataError || syncError) && (
           <div className="p-3.5 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-4">
-            <span>{dataError}</span>
+            <span className="break-words min-w-0">{dataError || syncError}</span>
             <button
               type="button"
               onClick={() => void loadPortalData()}
