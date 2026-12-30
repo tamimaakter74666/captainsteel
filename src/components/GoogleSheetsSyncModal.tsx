@@ -13,12 +13,11 @@ import {
 import type { PortalLang } from '../types/portal.ts';
 import { t } from '../lib/i18n.ts';
 import {
-  authFetch,
   clearWorkspaceAccessToken,
   connectGoogleSheets,
   getWorkspaceAccessToken,
-  readApiJson,
 } from '../lib/firebase.ts';
+import { importRollingShiftsDual, importSteelHeatsDual } from '../lib/dualDb.ts';
 import {
   extractSpreadsheetId,
   fetchSheetValues,
@@ -503,25 +502,15 @@ export function GoogleSheetsSyncModal({
 
     try {
       if (readySteelRows.length > 0 && canEditSteel) {
-        const res = await authFetch('/api/steel/heats/import', {
-          method: 'POST',
-          body: JSON.stringify({ heats: readySteelRows }),
-        });
-        const data = await readApiJson(res);
-        if (!res.ok) throw new Error(data.error || 'Failed to sync Steel Mills heats.');
-        steelInserted = data.insertedCount ?? 0;
-        steelSkipped = data.skippedCount ?? 0;
+        const data = await importSteelHeatsDual(readySteelRows);
+        steelInserted = data.insertedCount;
+        steelSkipped = data.skippedCount;
       }
 
       if (readyRollingShifts.length > 0 && canEditRolling) {
-        const res = await authFetch('/api/rolling/shifts/import', {
-          method: 'POST',
-          body: JSON.stringify({ shifts: readyRollingShifts }),
-        });
-        const data = await readApiJson(res);
-        if (!res.ok) throw new Error(data.error || 'Failed to sync Rolling Mills shifts.');
-        rollingInserted = data.insertedCount ?? 0;
-        rollingSkipped = data.skippedCount ?? 0;
+        const data = await importRollingShiftsDual(readyRollingShifts);
+        rollingInserted = data.insertedCount;
+        rollingSkipped = data.skippedCount;
       }
 
       const syncedIso = new Date().toISOString();

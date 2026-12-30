@@ -11,7 +11,8 @@ import {
   Sheet,
   Users,
 } from 'lucide-react';
-import { auth, authFetch, logOut, readApiJson, signInWithGoogle } from './lib/firebase.ts';
+import { auth, logOut, signInWithGoogle } from './lib/firebase.ts';
+import { fetchPortalSession } from './lib/dualDb.ts';
 import type {
   PortalLang,
   PortalUser,
@@ -96,22 +97,12 @@ export default function App() {
     setDataLoading(true);
     setDataError(null);
     try {
-      const [meRes, dashRes] = await Promise.all([
-        authFetch('/api/me'),
-        authFetch('/api/dashboard'),
-      ]);
-
-      const meData = await readApiJson(meRes);
-      if (!meRes.ok) throw new Error(meData.error || 'Failed to load profile.');
-
-      const dashData = await readApiJson(dashRes);
-      if (!dashRes.ok) throw new Error(dashData.error || 'Failed to load production data.');
-
-      setPortalUser(meData.user);
-      setRollingShifts(dashData.rollingShifts ?? []);
-      setSteelHeats(dashData.steelHeats ?? []);
+      const session = await fetchPortalSession();
+      setPortalUser(session.user);
+      setRollingShifts(session.rollingShifts);
+      setSteelHeats(session.steelHeats);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to connect to portal server.';
+      const msg = err instanceof Error ? err.message : 'Unable to connect to portal database.';
       setDataError(msg);
     } finally {
       setDataLoading(false);
@@ -373,7 +364,12 @@ export default function App() {
           )}
 
           {activeTab === 'team' && isAdmin && portalUser && (
-            <TeamRolesView lang={lang} currentUser={portalUser} />
+            <TeamRolesView
+              lang={lang}
+              currentUser={portalUser}
+              rollingShifts={rollingShifts}
+              steelHeats={steelHeats}
+            />
           )}
         </Suspense>
       </main>

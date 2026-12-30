@@ -37,6 +37,17 @@ export interface RollingShiftSummary {
   normalizedHourly: RollingHourlyLogItem[];
 }
 
+const AUTO_CALC_NOTE_RE = /^\d+\s*[-–—]\s*\d+\s*=\s*\d+(?:\s*pcs?)?$/i;
+const MASTER_LOG_SUMMARY_NOTE_RE = /^Master Log summary:\s*[\d.,]+\s*pcs?\b/i;
+
+export function isAutoCalcNote(note?: string | null): boolean {
+  const trimmed = (note ?? '').trim();
+  return (
+    trimmed.length > 0 &&
+    (AUTO_CALC_NOTE_RE.test(trimmed) || MASTER_LOG_SUMMARY_NOTE_RE.test(trimmed))
+  );
+}
+
 export function normalizeHourlyLogs(
   logs: Array<{
     id?: number;
@@ -52,6 +63,8 @@ export function normalizeHourlyLogs(
 
   return sorted.map((slot, index) => {
     const rawHeating = slot.heatingType === 'Reheat (বাত্তি)' ? 'Reheat (বাত্তি)' : 'Hot Charging';
+    const rawNote = (slot.notes ?? '').trim();
+    const customNote = isAutoCalcNote(rawNote) ? '' : rawNote;
     const reading =
       slot.counterReading === null || slot.counterReading === undefined || Number.isNaN(Number(slot.counterReading))
         ? null
@@ -66,7 +79,7 @@ export function normalizeHourlyLogs(
         hourlyPcs: 0,
         cumulativePcs: previousReading,
         heatingType: rawHeating as HeatingType,
-        notes: slot.notes ?? '',
+        notes: customNote,
       };
     }
 
@@ -79,13 +92,13 @@ export function normalizeHourlyLogs(
         hourlyPcs: 0,
         cumulativePcs: previousReading,
         heatingType: rawHeating as HeatingType,
-        notes: slot.notes ?? '',
+        notes: customNote,
       };
     }
 
     const hourlyPcs = Math.max(0, reading - previousReading);
     const calcNote = `${reading} - ${previousReading} = ${hourlyPcs} pc`;
-    previousReading = reading;
+    previousReading = Math.max(previousReading, reading);
 
     return {
       id: slot.id,
@@ -95,7 +108,7 @@ export function normalizeHourlyLogs(
       hourlyPcs,
       cumulativePcs: reading,
       heatingType: rawHeating as HeatingType,
-      notes: slot.notes?.trim() ? slot.notes.trim() : calcNote,
+      notes: customNote || calcNote,
     };
   });
 }

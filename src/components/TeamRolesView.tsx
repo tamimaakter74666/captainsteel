@@ -1,17 +1,37 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Trash2, UserPlus } from 'lucide-react';
-import { authFetch, readApiJson } from '../lib/firebase.ts';
-import type { PortalLang, PortalUser, RoleInvite, UserRole } from '../types/portal.ts';
+import { RefreshCw, Trash2, UserPlus } from 'lucide-react';
+import {
+  deleteRoleInviteDual,
+  fetchTeamDual,
+  syncSqlSnapshotToFirestore,
+  updateUserRoleDual,
+  upsertRoleInviteDual,
+} from '../lib/dualDb.ts';
+import type {
+  PortalLang,
+  PortalUser,
+  RoleInvite,
+  RollingShiftRecord,
+  SteelHeatRecord,
+  UserRole,
+} from '../types/portal.ts';
 import { ROLE_LABELS, t } from '../lib/i18n.ts';
 
 interface TeamRolesViewProps {
   lang: PortalLang;
   currentUser: PortalUser;
+  rollingShifts?: RollingShiftRecord[];
+  steelHeats?: SteelHeatRecord[];
 }
 
 const ROLE_OPTIONS: UserRole[] = ['admin', 'rolling_operator', 'steel_operator', 'viewer'];
 
-export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
+export function TeamRolesView({
+  lang,
+  currentUser,
+  rollingShifts = [],
+  steelHeats = [],
+}: TeamRolesViewProps) {
   const [users, setUsers] = useState<PortalUser[]>([]);
   const [invites, setInvites] = useState<RoleInvite[]>([]);
   const [loading, setLoading] = useState(true);
@@ -22,16 +42,15 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
   const [role, setRole] = useState<UserRole>('rolling_operator');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [syncingMirror, setSyncingMirror] = useState(false);
 
   const loadTeam = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await authFetch('/api/team');
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to load team accounts.');
-      setUsers(data.users ?? []);
-      setInvites(data.invites ?? []);
+      const data = await fetchTeamDual();
+      setUsers(data.users);
+      setInvites(data.invites);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load team list.');
     } finally {
@@ -50,12 +69,7 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
     setError(null);
     setNotice(null);
     try {
-      const res = await authFetch('/api/team/invites', {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim(), role, note: note.trim() }),
-      });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to save role assignment.');
+      await upsertRoleInviteDual(email.trim(), role, note.trim());
       setEmail('');
       setNote('');
       setNotice(
@@ -73,48 +87,75 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
     }
   };
 
-  const handleChangeUserRole = async (userId: number, newRole: UserRole) => {
+  const handleChangeUserRole = async (targetUser: PortalUser, newRole: UserRole) => {
     setError(null);
     setNotice(null);
     try {
-      const res = await authFetch(`/api/team/users/${userId}/role`, {
-        method: 'PATCH',
-        body: JSON.stringify({ role: newRole }),
-      });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to update role.');
-      setUsers((prev) => prev.map((u) => (u.id === userId ? data.user : u)));
+      const updated = await updateUserRoleDual(targetUser, newRole);
+      setUsers((prev) => prev.map((u) => (u.uid === targetUser.uid ? updated : u)));
       setNotice(t(lang, 'Account role updated.', 'অ্যাকাউন্ট রোল আপডেট হয়েছে।'));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update role.');
     }
   };
 
-  const handleDeleteInvite = async (inviteId: number) => {
+  const handleDeleteInvite = async (invite: RoleInvite) => {
     setError(null);
     try {
-      const res = await authFetch(`/api/team/invites/${inviteId}`, { method: 'DELETE' });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to remove assignment.');
-      setInvites((prev) => prev.filter((i) => i.id !== inviteId));
+      await deleteRoleInviteDual(invite);
+      setInvites((prev) => prev.filter((i) => i.email !== invite.email));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove assignment.');
     }
   };
 
+  const handleMirrorToFirestore = async () => {
+    if (rollingShifts.length === 0 && steelHeats.length === 0) return;
+    setSyncingMirror(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await syncSqlSnapshotToFirestore(rollingShifts, steelHeats);
+      setNotice(
+        t(
+          lang,
+          `Copied ${result.rollingCount} rolling shift(s) and ${result.steelCount} steel heat(s) to Firestore.`,
+          `${result.rollingCount}টি রোলিং শিফট এবং ${result.steelCount}টি স্টিল হিট Firestore-এ কপি হয়েছে।`,
+        ),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to sync records to Firestore.');
+    } finally {
+      setSyncingMirror(false);
+    }
+  };
+
   return (
     <div className="bg-white sm:border sm:border-slate-200 sm:rounded-xl overflow-hidden divide-y divide-slate-200">
-      <div className="px-3 sm:px-5 py-3">
-        <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
-          {t(lang, 'Team & Access', 'টিম ও অ্যাক্সেস')}
-        </h1>
-        <p className="mt-0.5 text-xs text-slate-500">
-          {t(
-            lang,
-            'Assign Google accounts to Rolling, Steel, Admin, or Viewer.',
-            'রোলিং, স্টিল মিল, অ্যাডমিন বা ভিউয়ার রোল নির্ধারণ করুন।',
-          )}
-        </p>
+      <div className="px-3 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900">
+            {t(lang, 'Team & Access', 'টিম ও অ্যাক্সেস')}
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500">
+            {t(
+              lang,
+              'Assign Google accounts to Rolling, Steel, Admin, or Viewer.',
+              'রোলিং, স্টিল মিল, অ্যাডমিন বা ভিউয়ার রোল নির্ধারণ করুন।',
+            )}
+          </p>
+        </div>
+        {(rollingShifts.length > 0 || steelHeats.length > 0) && (
+          <button
+            type="button"
+            onClick={() => void handleMirrorToFirestore()}
+            disabled={syncingMirror}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-60 border border-slate-200 rounded-md cursor-pointer whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingMirror ? 'animate-spin' : ''}`} />
+            <span>{t(lang, 'Sync to Firestore', 'Firestore-এ সিঙ্ক')}</span>
+          </button>
+        )}
       </div>
 
       {error && (
@@ -224,7 +265,7 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
                   <td className="py-2.5 px-3 sm:px-5 text-right">
                     <select
                       value={u.role}
-                      onChange={(e) => void handleChangeUserRole(u.id, e.target.value as UserRole)}
+                      onChange={(e) => void handleChangeUserRole(u, e.target.value as UserRole)}
                       disabled={u.email.toLowerCase() === 'arafathislam279@gmail.com'}
                       className="px-2 py-1 text-[11px] font-medium border border-slate-300 rounded-md bg-white disabled:bg-slate-100 disabled:text-slate-500 max-w-[130px] sm:max-w-none"
                     >
@@ -274,7 +315,7 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
                   <td className="py-2.5 px-3 sm:px-5 text-right">
                     <button
                       type="button"
-                      onClick={() => void handleDeleteInvite(inv.id)}
+                      onClick={() => void handleDeleteInvite(inv)}
                       className="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-700 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

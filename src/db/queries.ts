@@ -289,16 +289,16 @@ export async function listRollingShifts(): Promise<RollingShiftRecord[]> {
       createdByEmail: s.createdByEmail,
       createdAt: s.createdAt.toISOString(),
       updatedAt: s.updatedAt.toISOString(),
-      hourlyLogs: (hourlyMap.get(s.id) ?? []).map((h) => ({
-        id: h.id,
-        slotOrder: h.slotOrder,
-        timeSlot: h.timeSlot,
-        counterReading: h.counterReading,
-        hourlyPcs: h.hourlyPcs,
-        cumulativePcs: h.cumulativePcs,
-        heatingType: h.heatingType as HeatingType,
-        notes: h.notes,
-      })),
+      hourlyLogs: normalizeHourlyLogs(
+        (hourlyMap.get(s.id) ?? []).map((h) => ({
+          id: h.id,
+          slotOrder: h.slotOrder,
+          timeSlot: h.timeSlot,
+          counterReading: h.counterReading,
+          heatingType: h.heatingType as HeatingType,
+          notes: h.notes,
+        })),
+      ),
       faultLogs: (faultMap.get(s.id) ?? []).map((f) => ({
         id: f.id,
         startTime: f.startTime,

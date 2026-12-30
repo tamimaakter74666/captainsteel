@@ -1,0 +1,380 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated portal member profile and role-based access record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user UID matching document ID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 255,
+          "description": "Verified lowercase Google email address (PII)."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name shown inside team administration."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "rolling_operator", "steel_operator", "viewer"],
+          "description": "Role controlling write access to Rolling Mills, Steel Mills, or Team."
+        },
+        "recordId": {
+          "type": "integer",
+          "description": "Numeric identifier synchronized with PostgreSQL or generated deterministically."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "recordId", "createdAt", "updatedAt"]
+    },
+    "RoleInvite": {
+      "title": "RoleInvite",
+      "description": "Admin-created role pre-assignment matched by Google email on first sign-in.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 255,
+          "description": "Target lowercase Google email address (PII)."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "rolling_operator", "steel_operator", "viewer"],
+          "description": "Assigned portal role."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional admin label (e.g., Night Shift Foreman)."
+        },
+        "recordId": {
+          "type": "integer",
+          "description": "Numeric identifier synchronized with PostgreSQL or generated deterministically."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the role invite was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the role invite was last updated."
+        }
+      },
+      "required": ["email", "role", "note", "recordId", "createdAt", "updatedAt"]
+    },
+    "RollingShift": {
+      "title": "RollingShift",
+      "description": "Rolling Mills shift record with bounded hourly production and fault log arrays.",
+      "type": "object",
+      "properties": {
+        "recordId": {
+          "type": "integer",
+          "description": "Numeric identifier synchronized with PostgreSQL or generated locally."
+        },
+        "shiftDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Shift date in YYYY-MM-DD format."
+        },
+        "productSize": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Rolled bar product size label."
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Shift start time label."
+        },
+        "endTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Shift end time label."
+        },
+        "slotDurationMin": {
+          "type": "integer",
+          "description": "Slot interval in minutes (15-1440)."
+        },
+        "chargeType": {
+          "type": "string",
+          "enum": ["Hot Charging", "Reheat (বাত্তি)", "Both"],
+          "description": "Billet charging mode."
+        },
+        "initialBilletWeightKg": {
+          "type": "number",
+          "description": "Initial billet weight in kg (1-5000)."
+        },
+        "hotBurningLossPct": {
+          "type": "number",
+          "description": "Hot charging burning loss percentage (0-20)."
+        },
+        "reheatBurningLossPct": {
+          "type": "number",
+          "description": "Reheat burning loss percentage (0-20)."
+        },
+        "headTailLossKg": {
+          "type": "number",
+          "description": "Head and tail loss in kg (0-500)."
+        },
+        "coldShearLossPct": {
+          "type": "number",
+          "description": "Cold shear cutting loss percentage (0-20)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional shift notes."
+        },
+        "hourlyLogs": {
+          "type": "array",
+          "description": "Bounded array (max 96 entries) of hourly counter readings."
+        },
+        "faultLogs": {
+          "type": "array",
+          "description": "Bounded array (max 40 entries) of downtime fault entries."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the operator or admin who created the shift."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "recordId",
+        "shiftDate",
+        "productSize",
+        "startTime",
+        "endTime",
+        "slotDurationMin",
+        "chargeType",
+        "initialBilletWeightKg",
+        "hotBurningLossPct",
+        "reheatBurningLossPct",
+        "headTailLossKg",
+        "coldShearLossPct",
+        "notes",
+        "hourlyLogs",
+        "faultLogs",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SteelHeat": {
+      "title": "SteelHeat",
+      "description": "Steel Mills (15T Furnace) heat production record.",
+      "type": "object",
+      "properties": {
+        "recordId": {
+          "type": "integer",
+          "description": "Numeric identifier synchronized with PostgreSQL or generated locally."
+        },
+        "heatDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Heat date in YYYY-MM-DD format."
+        },
+        "dayBn": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Bangla day name."
+        },
+        "heatNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Furnace heat sequence number."
+        },
+        "patchingLife": {
+          "type": "integer",
+          "description": "Furnace patching life count (0-1000)."
+        },
+        "shiftName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Shift label."
+        },
+        "startTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Heat start time."
+        },
+        "endTime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Heat end time."
+        },
+        "durationMin": {
+          "type": "integer",
+          "description": "Heat duration in minutes (1-1440)."
+        },
+        "billetFt": {
+          "type": "number",
+          "description": "Billet length in feet (0-100)."
+        },
+        "fieldPcs": {
+          "type": "integer",
+          "description": "Field billet pieces (0-10000)."
+        },
+        "hotChargingPcs": {
+          "type": "integer",
+          "description": "Hot charging billet pieces (0-10000)."
+        },
+        "totalWeightKg": {
+          "type": "number",
+          "description": "Total liquid/billet weight in kg (1-500000)."
+        },
+        "burningLossPct": {
+          "type": "number",
+          "description": "Burning loss percentage (0-20)."
+        },
+        "electricityUnitsTotal": {
+          "type": "number",
+          "description": "Total electricity units in kWh (0-500000)."
+        },
+        "electricityKwhPerMt": {
+          "type": "number",
+          "description": "Electricity consumption kWh/MT (0-5000)."
+        },
+        "chemicalKgTotal": {
+          "type": "number",
+          "description": "Total chemical usage in kg (0-50000)."
+        },
+        "chemicalGPerKg": {
+          "type": "number",
+          "description": "Chemical usage g/kg (0-500)."
+        },
+        "malLossKg": {
+          "type": "number",
+          "description": "Mal loss in kg (0-50000)."
+        },
+        "ladleReturnKg": {
+          "type": "number",
+          "description": "Ladle return weight in kg (0-50000)."
+        },
+        "loadKw": {
+          "type": "number",
+          "description": "Furnace load in kW (0-100000)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional heat notes."
+        },
+        "supervisor": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional supervisor name."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the operator or admin who created the heat."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "recordId",
+        "heatDate",
+        "dayBn",
+        "heatNumber",
+        "patchingLife",
+        "shiftName",
+        "startTime",
+        "endTime",
+        "durationMin",
+        "billetFt",
+        "fieldPcs",
+        "hotChargingPcs",
+        "totalWeightKg",
+        "burningLossPct",
+        "electricityUnitsTotal",
+        "electricityKwhPerMt",
+        "chemicalKgTotal",
+        "chemicalGPerKg",
+        "malLossKg",
+        "ladleReturnKg",
+        "loadKw",
+        "notes",
+        "supervisor",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles and RBAC roles. Readable only by owner or admin."
+    },
+    "/roleInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoleInvite" },
+      "description": "Admin-managed role invitations keyed by deterministic ID. Readable by admin or matching verified email."
+    },
+    "/rollingShifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/RollingShift" },
+      "description": "Rolling Mills shift records mirroring PostgreSQL."
+    },
+    "/steelHeats/{heatId}": {
+      "schema": { "$ref": "#/entities/SteelHeat" },
+      "description": "Steel Mills furnace heat records mirroring PostgreSQL."
+    }
+  }
+}

@@ -28,6 +28,7 @@ import {
   formatDurationHrsMin,
   formatMinutes12h,
   formatMinutes24h,
+  isAutoCalcNote,
   parseTimeToMinutes,
 } from '../lib/calculations.ts';
 import { exportRollingShiftCsv, exportRollingSummaryCsv } from '../lib/csvExport.ts';
@@ -38,7 +39,11 @@ import {
   parseRollingSummaryLogMatrix,
 } from '../lib/csvImport.ts';
 import { t } from '../lib/i18n.ts';
-import { authFetch, readApiJson } from '../lib/firebase.ts';
+import {
+  deleteRollingShiftDual,
+  importRollingShiftsDual,
+  saveRollingShiftDual,
+} from '../lib/dualDb.ts';
 
 interface RollingMillsViewProps {
   lang: PortalLang;
@@ -94,6 +99,31 @@ function createEmptyShiftDraft(): Omit<
       notes: '',
     })),
     faultLogs: [],
+  };
+}
+
+function toShiftDraft(shift: RollingShiftRecord) {
+  return {
+    shiftDate: shift.shiftDate,
+    productSize: shift.productSize,
+    startTime: shift.startTime,
+    endTime: shift.endTime,
+    slotDurationMin: shift.slotDurationMin,
+    chargeType: shift.chargeType,
+    initialBilletWeightKg: shift.initialBilletWeightKg,
+    hotBurningLossPct: shift.hotBurningLossPct,
+    reheatBurningLossPct: shift.reheatBurningLossPct,
+    headTailLossKg: shift.headTailLossKg,
+    coldShearLossPct: shift.coldShearLossPct,
+    notes: shift.notes,
+    hourlyLogs: [...shift.hourlyLogs]
+      .sort((a, b) => a.slotOrder - b.slotOrder)
+      .map((h, idx) => ({
+        ...h,
+        slotOrder: idx,
+        notes: isAutoCalcNote(h.notes) ? '' : h.notes,
+      })),
+    faultLogs: shift.faultLogs.map((f) => ({ ...f })),
   };
 }
 
@@ -183,22 +213,7 @@ export function RollingMillsView({
   useEffect(() => {
     if (selectedId === 'new') return;
     if (activeShiftRecord && !isEditing) {
-      setDraft({
-        shiftDate: activeShiftRecord.shiftDate,
-        productSize: activeShiftRecord.productSize,
-        startTime: activeShiftRecord.startTime,
-        endTime: activeShiftRecord.endTime,
-        slotDurationMin: activeShiftRecord.slotDurationMin,
-        chargeType: activeShiftRecord.chargeType,
-        initialBilletWeightKg: activeShiftRecord.initialBilletWeightKg,
-        hotBurningLossPct: activeShiftRecord.hotBurningLossPct,
-        reheatBurningLossPct: activeShiftRecord.reheatBurningLossPct,
-        headTailLossKg: activeShiftRecord.headTailLossKg,
-        coldShearLossPct: activeShiftRecord.coldShearLossPct,
-        notes: activeShiftRecord.notes,
-        hourlyLogs: activeShiftRecord.hourlyLogs.map((h) => ({ ...h })),
-        faultLogs: activeShiftRecord.faultLogs.map((f) => ({ ...f })),
-      });
+      setDraft(toShiftDraft(activeShiftRecord));
     }
   }, [activeShiftRecord, selectedId, isEditing]);
 
@@ -234,24 +249,24 @@ export function RollingMillsView({
 
     try {
       const isCreate = selectedId === 'new' || !activeShiftRecord;
-      const url = isCreate
-        ? '/api/rolling/shifts'
-        : `/api/rolling/shifts/${activeShiftRecord.id}`;
-      const res = await authFetch(url, {
-        method: isCreate ? 'POST' : 'PUT',
-        body: JSON.stringify(payload),
-      });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to save shift.');
+      const savedShift = await saveRollingShiftDual(
+        payload,
+        isCreate ? null : activeShiftRecord.id,
+      );
 
+      setDraft(toShiftDraft(savedShift));
       await onRefresh();
-      if (dateFilter !== 'all' && data.shift.shiftDate !== dateFilter) {
+      if (dateFilter !== 'all' && savedShift.shiftDate !== dateFilter) {
         setDateFilter('all');
       }
-      setSelectedId(data.shift.id);
+      setSelectedId(savedShift.id);
       setIsEditing(false);
       setNotice(
-        t(lang, 'Rolling Mills shift saved to SQL database.', 'রোলিং মিল শিফট সফলভাবে সংরক্ষিত হয়েছে।'),
+        t(
+          lang,
+          'Rolling Mills shift saved.',
+          'রোলিং মিল শিফট সফলভাবে সংরক্ষিত হয়েছে।',
+        ),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save shift.');
@@ -265,11 +280,7 @@ export function RollingMillsView({
     setDeleting(true);
     setError(null);
     try {
-      const res = await authFetch(`/api/rolling/shifts/${activeShiftRecord.id}`, {
-        method: 'DELETE',
-      });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to delete shift.');
+      await deleteRollingShiftDual(activeShiftRecord.id);
       setConfirmDelete(false);
       setIsEditing(false);
       await onRefresh();
@@ -317,7 +328,7 @@ export function RollingMillsView({
             prev.chargeType === 'Both'
               ? (existing ? existing.heatingType : defaultHeating)
               : defaultHeating,
-          notes: existing ? existing.notes : '',
+          notes: existing && !isAutoCalcNote(existing.notes) ? existing.notes : '',
         };
       });
       return {
@@ -364,10 +375,54 @@ export function RollingMillsView({
   ) => {
     setDraft((prev) => ({
       ...prev,
-      hourlyLogs: prev.hourlyLogs.map((row, idx) =>
-        idx === index ? { ...row, ...patch } : row,
-      ),
+      hourlyLogs: prev.hourlyLogs.map((row, idx) => {
+        if (idx === index) {
+          return { ...row, ...patch };
+        }
+        return 'counterReading' in patch && isAutoCalcNote(row.notes)
+          ? { ...row, notes: '' }
+          : row;
+      }),
     }));
+  };
+
+  const updateHourlyPcsCascade = (index: number, nextHourlyRaw: string) => {
+    setDraft((prev) => {
+      const normalized = calculateRollingShift(prev).normalizedHourly;
+      const targetRow = normalized[index];
+      if (!targetRow) return prev;
+
+      const prevCum = index > 0 ? normalized[index - 1].cumulativePcs : 0;
+      const oldHourly = targetRow.counterReading === null ? 0 : targetRow.hourlyPcs;
+      const nextHourly =
+        nextHourlyRaw.trim() === '' ? null : Math.max(0, Math.round(Number(nextHourlyRaw) || 0));
+
+      const delta = (nextHourly ?? 0) - oldHourly;
+
+      const nextLogs = prev.hourlyLogs.map((row, idx) => {
+        const cleanNote = isAutoCalcNote(row.notes) ? '' : row.notes;
+        if (idx < index) {
+          return row;
+        }
+        if (idx === index) {
+          return {
+            ...row,
+            counterReading: nextHourly === null ? null : prevCum + nextHourly,
+            notes: cleanNote,
+          };
+        }
+        if (row.counterReading === null) {
+          return { ...row, notes: cleanNote };
+        }
+        return {
+          ...row,
+          counterReading: Math.max(0, row.counterReading + delta),
+          notes: cleanNote,
+        };
+      });
+
+      return { ...prev, hourlyLogs: nextLogs };
+    });
   };
 
   const addHourlySlot = () => {
@@ -434,12 +489,7 @@ export function RollingMillsView({
           matrix,
           'Imported from Rolling Summary CSV',
         );
-        const res = await authFetch('/api/rolling/shifts/import', {
-          method: 'POST',
-          body: JSON.stringify({ shifts: summaryResult.shifts }),
-        });
-        const data = await readApiJson(res);
-        if (!res.ok) throw new Error(data.error || 'Failed to import Rolling summary CSV.');
+        const data = await importRollingShiftsDual(summaryResult.shifts);
         await onRefresh();
         setDateFilter('all');
         setSelectedId('all');
@@ -447,29 +497,24 @@ export function RollingMillsView({
         setNotice(
           t(
             lang,
-            `Imported ${data.insertedCount ?? 0} shift(s) (${data.skippedCount ?? 0} duplicate, ${summaryResult.skippedCount} corrupted/blank rows skipped).`,
-            `${data.insertedCount ?? 0}টি শিফট ইম্পোর্ট হয়েছে (${data.skippedCount ?? 0}টি ডুপ্লিকেট এবং ${summaryResult.skippedCount}টি ত্রুটিপূর্ণ/খালি সারি বাদ দেওয়া হয়েছে)।`,
+            `Imported ${data.insertedCount} shift(s) (${data.skippedCount} duplicate, ${summaryResult.skippedCount} corrupted/blank rows skipped).`,
+            `${data.insertedCount}টি শিফট ইম্পোর্ট হয়েছে (${data.skippedCount}টি ডুপ্লিকেট এবং ${summaryResult.skippedCount}টি ত্রুটিপূর্ণ/খালি সারি বাদ দেওয়া হয়েছে)।`,
           ),
         );
       } else {
         const parsed = parseRollingShiftMatrix(matrix, 'Imported from CSV sheet');
-        const res = await authFetch('/api/rolling/shifts', {
-          method: 'POST',
-          body: JSON.stringify(parsed),
-        });
-        const data = await readApiJson(res);
-        if (!res.ok) throw new Error(data.error || 'Failed to import shift CSV.');
+        const savedShift = await saveRollingShiftDual(parsed, null);
         await onRefresh();
-        if (dateFilter !== 'all' && data.shift.shiftDate !== dateFilter) {
+        if (dateFilter !== 'all' && savedShift.shiftDate !== dateFilter) {
           setDateFilter('all');
         }
-        setSelectedId(data.shift.id);
+        setSelectedId(savedShift.id);
         setIsEditing(false);
         setNotice(
           t(
             lang,
-            `Imported ${data.shift.productSize} shift for ${data.shift.shiftDate}.`,
-            `${data.shift.shiftDate} তারিখের ${data.shift.productSize} শিফট সফলভাবে ইম্পোর্ট হয়েছে।`,
+            `Imported ${savedShift.productSize} shift for ${savedShift.shiftDate}.`,
+            `${savedShift.shiftDate} তারিখের ${savedShift.productSize} শিফট সফলভাবে ইম্পোর্ট হয়েছে।`,
           ),
         );
       }
@@ -552,6 +597,7 @@ export function RollingMillsView({
                   onClick={() => {
                     setConfirmDelete(false);
                     setMobileTab('hourly');
+                    setDraft(toShiftDraft(activeShiftRecord));
                     setIsEditing(true);
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer whitespace-nowrap"
@@ -942,6 +988,7 @@ export function RollingMillsView({
                             e.stopPropagation();
                             setConfirmDelete(false);
                             setMobileTab('hourly');
+                            setDraft(toShiftDraft(s));
                             setSelectedId(s.id);
                             setIsEditing(true);
                           }}
@@ -1460,7 +1507,6 @@ export function RollingMillsView({
                                 const val = e.target.value;
                                 updateHourlyRow(idx, {
                                   counterReading: val === '' ? null : Number(val),
-                                  notes: '',
                                 });
                               }}
                               className="w-20 px-2 py-1 text-right text-xs font-mono tabular-nums bg-blue-50/60 border border-blue-200 rounded focus:outline-none focus:ring-2 focus:ring-blue-500/20"
@@ -1474,7 +1520,21 @@ export function RollingMillsView({
                           )}
                         </td>
                         <td className="py-1.5 sm:py-2 px-2 sm:px-3 text-right font-mono tabular-nums text-slate-800">
-                          {row.counterReading === null ? (
+                          {showEditor ? (
+                            <input
+                              type="number"
+                              min={0}
+                              placeholder="—"
+                              value={row.counterReading === null ? '' : row.hourlyPcs}
+                              onChange={(e) => updateHourlyPcsCascade(idx, e.target.value)}
+                              title={t(
+                                lang,
+                                'Editing Hr (pc) shifts this and all later counter readings automatically',
+                                'ঘণ্টার পিস বদলালে পরের সব কাউন্টার রিডিং ও মোট উৎপাদন স্বয়ংক্রিয়ভাবে আপডেট হবে',
+                              )}
+                              className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums bg-emerald-50/70 border border-emerald-200 rounded focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                            />
+                          ) : row.counterReading === null ? (
                             <span className="text-slate-300">—</span>
                           ) : (
                             row.hourlyPcs
@@ -1525,7 +1585,7 @@ export function RollingMillsView({
                               onChange={(e) =>
                                 updateHourlyRow(idx, { notes: e.target.value })
                               }
-                              className="w-36 px-2 py-1 text-xs font-mono border border-slate-200 rounded bg-white"
+                              className="w-36 px-2 py-1 text-xs font-mono border border-slate-200 rounded bg-white placeholder:text-slate-500"
                             />
                           ) : (
                             row.notes || '—'

@@ -1,0 +1,390 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null &&
+        request.auth.token.email is string &&
+        request.auth.token.email_verified == true;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isOwnerAdmin() {
+      return isSignedIn() && authEmailLower() == 'arafathislam279@gmail.com';
+    }
+
+    function userDocPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function hasUserProfile() {
+      return isSignedIn() && exists(userDocPath(request.auth.uid));
+    }
+
+    function currentUserRole() {
+      return get(userDocPath(request.auth.uid)).data.role;
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'rolling_operator', 'steel_operator', 'viewer'];
+    }
+
+    function isAdmin() {
+      return isOwnerAdmin() || (hasUserProfile() && currentUserRole() == 'admin');
+    }
+
+    function isPortalMember() {
+      return isOwnerAdmin() || (hasUserProfile() && isValidRole(currentUserRole()));
+    }
+
+    function canEditRolling() {
+      return isOwnerAdmin() || (hasUserProfile() && (currentUserRole() == 'admin' || currentUserRole() == 'rolling_operator'));
+    }
+
+    function canEditSteel() {
+      return isOwnerAdmin() || (hasUserProfile() && (currentUserRole() == 'admin' || currentUserRole() == 'steel_operator'));
+    }
+
+    function inviteDocIdForEmail(emailLower) {
+      return hashing.sha256(emailLower.toUtf8()).toHexString().lower();
+    }
+
+    function hasMatchingInvite(emailLower, role) {
+      let invitePath = /databases/$(database)/documents/roleInvites/$(inviteDocIdForEmail(emailLower));
+      return exists(invitePath) &&
+        get(invitePath).data.email == emailLower &&
+        get(invitePath).data.role == role;
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // --- Validation Blueprints (no existing()/diff() inside) ---
+    function isValidUserProfile(data) {
+      return data.uid is string &&
+        isValidId(data.uid) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 255 &&
+        data.email == data.email.lower() &&
+        data.displayName is string &&
+        data.displayName.size() <= 120 &&
+        data.role is string &&
+        isValidRole(data.role) &&
+        data.recordId is int &&
+        data.recordId >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRoleInvite(data) {
+      return data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 255 &&
+        data.email == data.email.lower() &&
+        data.role is string &&
+        isValidRole(data.role) &&
+        data.note is string &&
+        data.note.size() <= 200 &&
+        data.recordId is int &&
+        data.recordId >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRollingShift(data) {
+      return data.recordId is int &&
+        data.recordId >= 0 &&
+        isValidDateString(data.shiftDate) &&
+        data.productSize is string &&
+        data.productSize.size() >= 1 &&
+        data.productSize.size() <= 32 &&
+        data.startTime is string &&
+        data.startTime.size() >= 1 &&
+        data.startTime.size() <= 32 &&
+        data.endTime is string &&
+        data.endTime.size() >= 1 &&
+        data.endTime.size() <= 32 &&
+        data.slotDurationMin is int &&
+        data.slotDurationMin >= 15 &&
+        data.slotDurationMin <= 1440 &&
+        data.chargeType is string &&
+        data.chargeType in ['Hot Charging', 'Reheat (বাত্তি)', 'Both'] &&
+        (data.initialBilletWeightKg is int || data.initialBilletWeightKg is float) &&
+        data.initialBilletWeightKg >= 1 &&
+        data.initialBilletWeightKg <= 5000 &&
+        (data.hotBurningLossPct is int || data.hotBurningLossPct is float) &&
+        data.hotBurningLossPct >= 0 &&
+        data.hotBurningLossPct <= 20 &&
+        (data.reheatBurningLossPct is int || data.reheatBurningLossPct is float) &&
+        data.reheatBurningLossPct >= 0 &&
+        data.reheatBurningLossPct <= 20 &&
+        (data.headTailLossKg is int || data.headTailLossKg is float) &&
+        data.headTailLossKg >= 0 &&
+        data.headTailLossKg <= 500 &&
+        (data.coldShearLossPct is int || data.coldShearLossPct is float) &&
+        data.coldShearLossPct >= 0 &&
+        data.coldShearLossPct <= 20 &&
+        data.notes is string &&
+        data.notes.size() <= 1000 &&
+        data.hourlyLogs is list &&
+        data.hourlyLogs.size() <= 96 &&
+        (data.hourlyLogs.size() == 0 || data.hourlyLogs[0] is map) &&
+        data.faultLogs is list &&
+        data.faultLogs.size() <= 40 &&
+        (data.faultLogs.size() == 0 || data.faultLogs[0] is map) &&
+        data.createdByUid is string &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSteelHeat(data) {
+      return data.recordId is int &&
+        data.recordId >= 0 &&
+        isValidDateString(data.heatDate) &&
+        data.dayBn is string &&
+        data.dayBn.size() <= 40 &&
+        data.heatNumber is string &&
+        data.heatNumber.size() >= 1 &&
+        data.heatNumber.size() <= 24 &&
+        data.patchingLife is int &&
+        data.patchingLife >= 0 &&
+        data.patchingLife <= 1000 &&
+        data.shiftName is string &&
+        data.shiftName.size() >= 1 &&
+        data.shiftName.size() <= 40 &&
+        data.startTime is string &&
+        data.startTime.size() >= 1 &&
+        data.startTime.size() <= 24 &&
+        data.endTime is string &&
+        data.endTime.size() >= 1 &&
+        data.endTime.size() <= 24 &&
+        data.durationMin is int &&
+        data.durationMin >= 1 &&
+        data.durationMin <= 1440 &&
+        (data.billetFt is int || data.billetFt is float) &&
+        data.billetFt >= 0 &&
+        data.billetFt <= 100 &&
+        data.fieldPcs is int &&
+        data.fieldPcs >= 0 &&
+        data.fieldPcs <= 10000 &&
+        data.hotChargingPcs is int &&
+        data.hotChargingPcs >= 0 &&
+        data.hotChargingPcs <= 10000 &&
+        (data.totalWeightKg is int || data.totalWeightKg is float) &&
+        data.totalWeightKg >= 1 &&
+        data.totalWeightKg <= 500000 &&
+        (data.burningLossPct is int || data.burningLossPct is float) &&
+        data.burningLossPct >= 0 &&
+        data.burningLossPct <= 20 &&
+        (data.electricityUnitsTotal is int || data.electricityUnitsTotal is float) &&
+        data.electricityUnitsTotal >= 0 &&
+        data.electricityUnitsTotal <= 500000 &&
+        (data.electricityKwhPerMt is int || data.electricityKwhPerMt is float) &&
+        data.electricityKwhPerMt >= 0 &&
+        data.electricityKwhPerMt <= 5000 &&
+        (data.chemicalKgTotal is int || data.chemicalKgTotal is float) &&
+        data.chemicalKgTotal >= 0 &&
+        data.chemicalKgTotal <= 50000 &&
+        (data.chemicalGPerKg is int || data.chemicalGPerKg is float) &&
+        data.chemicalGPerKg >= 0 &&
+        data.chemicalGPerKg <= 500 &&
+        (data.malLossKg is int || data.malLossKg is float) &&
+        data.malLossKg >= 0 &&
+        data.malLossKg <= 50000 &&
+        (data.ladleReturnKg is int || data.ladleReturnKg is float) &&
+        data.ladleReturnKg >= 0 &&
+        data.ladleReturnKg <= 50000 &&
+        (data.loadKw is int || data.loadKw is float) &&
+        data.loadKw >= 0 &&
+        data.loadKw <= 100000 &&
+        data.notes is string &&
+        data.notes.size() <= 1000 &&
+        data.supervisor is string &&
+        data.supervisor.size() <= 120 &&
+        data.createdByUid is string &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (PII Isolated) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().keys().hasAll(['uid', 'email', 'displayName', 'role', 'recordId', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'role', 'recordId', 'createdAt', 'updatedAt']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == authEmailLower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwnerAdmin() && incoming().role == 'admin') ||
+          incoming().role == 'viewer' ||
+          hasMatchingInvite(authEmailLower(), incoming().role)
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action: Owner/user updates own display name or synced recordId (never role)
+          (request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'recordId', 'updatedAt'])) ||
+          // Action: Admin updates role or display name (owner admin cannot be demoted)
+          (isAdmin() &&
+            (existing().email != 'arafathislam279@gmail.com' || incoming().role == 'admin') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'displayName', 'recordId', 'updatedAt']))
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /roleInvites/{inviteId} (PII Isolated) ---
+    match /roleInvites/{inviteId} {
+      allow get: if isSignedIn() &&
+        isValidId(inviteId) &&
+        (isAdmin() || (resource != null && existing().email == authEmailLower()));
+      allow list: if isAdmin() || (isSignedIn() && existing().email == authEmailLower());
+
+      allow create: if isSignedIn() &&
+        isValidId(inviteId) &&
+        isValidRoleInvite(incoming()) &&
+        incoming().keys().hasAll(['email', 'role', 'note', 'recordId', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['email', 'role', 'note', 'recordId', 'createdAt', 'updatedAt']) &&
+        inviteId == inviteDocIdForEmail(incoming().email) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isSignedIn() &&
+        isValidId(inviteId) &&
+        isValidRoleInvite(incoming()) &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'note', 'recordId', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(inviteId);
+    }
+
+    // --- Collection: /rollingShifts/{shiftId} ---
+    match /rollingShifts/{shiftId} {
+      allow get: if isPortalMember() && isValidId(shiftId);
+      allow list: if isPortalMember();
+
+      allow create: if isSignedIn() &&
+        isValidId(shiftId) &&
+        isValidRollingShift(incoming()) &&
+        incoming().keys().hasAll([
+          'recordId', 'shiftDate', 'productSize', 'startTime', 'endTime', 'slotDurationMin',
+          'chargeType', 'initialBilletWeightKg', 'hotBurningLossPct', 'reheatBurningLossPct',
+          'headTailLossKg', 'coldShearLossPct', 'notes', 'hourlyLogs', 'faultLogs',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'recordId', 'shiftDate', 'productSize', 'startTime', 'endTime', 'slotDurationMin',
+          'chargeType', 'initialBilletWeightKg', 'hotBurningLossPct', 'reheatBurningLossPct',
+          'headTailLossKg', 'coldShearLossPct', 'notes', 'hourlyLogs', 'faultLogs',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canEditRolling();
+
+      allow update: if isSignedIn() &&
+        isValidId(shiftId) &&
+        isValidRollingShift(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canEditRolling() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'recordId', 'shiftDate', 'productSize', 'startTime', 'endTime', 'slotDurationMin',
+          'chargeType', 'initialBilletWeightKg', 'hotBurningLossPct', 'reheatBurningLossPct',
+          'headTailLossKg', 'coldShearLossPct', 'notes', 'hourlyLogs', 'faultLogs', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(shiftId) && canEditRolling();
+    }
+
+    // --- Collection: /steelHeats/{heatId} ---
+    match /steelHeats/{heatId} {
+      allow get: if isPortalMember() && isValidId(heatId);
+      allow list: if isPortalMember();
+
+      allow create: if isSignedIn() &&
+        isValidId(heatId) &&
+        isValidSteelHeat(incoming()) &&
+        incoming().keys().hasAll([
+          'recordId', 'heatDate', 'dayBn', 'heatNumber', 'patchingLife', 'shiftName',
+          'startTime', 'endTime', 'durationMin', 'billetFt', 'fieldPcs', 'hotChargingPcs',
+          'totalWeightKg', 'burningLossPct', 'electricityUnitsTotal', 'electricityKwhPerMt',
+          'chemicalKgTotal', 'chemicalGPerKg', 'malLossKg', 'ladleReturnKg', 'loadKw',
+          'notes', 'supervisor', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'recordId', 'heatDate', 'dayBn', 'heatNumber', 'patchingLife', 'shiftName',
+          'startTime', 'endTime', 'durationMin', 'billetFt', 'fieldPcs', 'hotChargingPcs',
+          'totalWeightKg', 'burningLossPct', 'electricityUnitsTotal', 'electricityKwhPerMt',
+          'chemicalKgTotal', 'chemicalGPerKg', 'malLossKg', 'ladleReturnKg', 'loadKw',
+          'notes', 'supervisor', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        canEditSteel();
+
+      allow update: if isSignedIn() &&
+        isValidId(heatId) &&
+        isValidSteelHeat(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        canEditSteel() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'recordId', 'heatDate', 'dayBn', 'heatNumber', 'patchingLife', 'shiftName',
+          'startTime', 'endTime', 'durationMin', 'billetFt', 'fieldPcs', 'hotChargingPcs',
+          'totalWeightKg', 'burningLossPct', 'electricityUnitsTotal', 'electricityKwhPerMt',
+          'chemicalKgTotal', 'chemicalGPerKg', 'malLossKg', 'ladleReturnKg', 'loadKw',
+          'notes', 'supervisor', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(heatId) && canEditSteel();
+    }
+  }
+}

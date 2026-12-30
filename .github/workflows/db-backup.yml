@@ -1,0 +1,112 @@
+name: Daily PostgreSQL Backup
+
+on:
+  schedule:
+    # Runs daily at 20:00 UTC (02:00 AM Bangladesh Time)
+    - cron: '0 20 * * *'
+  # Allows running a backup manually from the Actions tab anytime
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump and commit backup
+    runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+    steps:
+      - name: Verify repository is private
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          IS_PRIVATE=$(gh api "repos/${{ github.repository }}" --jq '.private')
+          if [ "$IS_PRIVATE" != "true" ]; then
+            echo "::error::Refusing to commit database backups to a public repository. Make this repository Private in Settings -> General first."
+            exit 1
+          fi
+
+      - name: Verify DATABASE_URL secret is configured
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::DATABASE_URL secret is missing. Add it in GitHub: Settings -> Secrets and variables -> Actions -> New repository secret."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Ensure matching pg_dump version
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl ca-certificates gnupg postgresql-client
+
+          SERVER_VERSION_NUM=$(psql "$DATABASE_URL" -tAc "SHOW server_version_num;" | tr -d '[:space:]')
+          SERVER_MAJOR=$((SERVER_VERSION_NUM / 10000))
+          LOCAL_MAJOR=$(pg_dump --version | sed -E 's/.* ([0-9]+)\..*/\1/')
+          echo "PostgreSQL server major: ${SERVER_MAJOR}, local pg_dump major: ${LOCAL_MAJOR}"
+
+          if [ "$LOCAL_MAJOR" -lt "$SERVER_MAJOR" ]; then
+            sudo install -d /usr/share/postgresql-common/pgdg
+            sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://www.postgresql.org/media/keys/ACCC4CF8.asc
+            . /etc/os-release
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "postgresql-client-${SERVER_MAJOR}"
+            echo "PG_DUMP_BIN=/usr/lib/postgresql/${SERVER_MAJOR}/bin/pg_dump" >> "$GITHUB_ENV"
+          else
+            echo "PG_DUMP_BIN=$(command -v pg_dump)" >> "$GITHUB_ENV"
+          fi
+
+      - name: Create compressed SQL backup
+        run: |
+          set -euo pipefail
+          mkdir -p backups
+          BACKUP_DATE=$(TZ=Asia/Dhaka date +"%Y-%m-%d")
+          BACKUP_FILE="backups/db-backup-${BACKUP_DATE}.sql.gz"
+          TEMP_FILE="$(mktemp)"
+
+          "$PG_DUMP_BIN" \
+            --no-owner \
+            --no-acl \
+            --clean \
+            --if-exists \
+            --format=plain \
+            "$DATABASE_URL" | gzip -n -9 > "$TEMP_FILE"
+
+          if [ ! -s "$TEMP_FILE" ] || ! gzip -t "$TEMP_FILE"; then
+            echo "::error::Backup file is empty or corrupted."
+            rm -f "$TEMP_FILE"
+            exit 1
+          fi
+
+          mv "$TEMP_FILE" "$BACKUP_FILE"
+          echo "Saved backup: $BACKUP_FILE ($(du -h "$BACKUP_FILE" | cut -f1))"
+
+          # Keep only the newest 30 dated backups (uses filename order since shallow clones reset file mtime)
+          ls -1 backups/db-backup-*.sql.gz 2>/dev/null | sort -r | tail -n +31 | xargs -r rm -f
+
+      - name: Commit and push backup
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A backups
+          if git diff --cached --quiet; then
+            echo "No backup changes to commit."
+            exit 0
+          fi
+
+          BACKUP_DATE=$(TZ=Asia/Dhaka date +"%Y-%m-%d")
+          git commit -m "chore(backup): automated PostgreSQL backup (${BACKUP_DATE})"
+          git push

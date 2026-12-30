@@ -29,7 +29,11 @@ import {
 import { exportSteelHeatsCsv } from '../lib/csvExport.ts';
 import { parseSteelHeatsCsv } from '../lib/csvImport.ts';
 import { getShiftLabel, t } from '../lib/i18n.ts';
-import { authFetch, readApiJson } from '../lib/firebase.ts';
+import {
+  deleteSteelHeatDual,
+  importSteelHeatsDual,
+  saveSteelHeatDual,
+} from '../lib/dualDb.ts';
 
 interface SteelMillsViewProps {
   lang: PortalLang;
@@ -401,7 +405,6 @@ export function SteelMillsView({
     setNotice(null);
     try {
       const isCreate = form.id === null;
-      const url = isCreate ? '/api/steel/heats' : `/api/steel/heats/${form.id}`;
       const { id: _ignored, ...rest } = form;
       const payload = {
         ...rest,
@@ -409,33 +412,28 @@ export function SteelMillsView({
         electricityKwhPerMt: Number(previewMetrics.effectiveKwhPerMt.toFixed(2)),
         chemicalGPerKg: Number(previewMetrics.effectiveChemGPerKg.toFixed(2)),
       };
-      const res = await authFetch(url, {
-        method: isCreate ? 'POST' : 'PUT',
-        body: JSON.stringify(payload),
-      });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to save furnace heat.');
+      const savedHeat = await saveSteelHeatDual(payload, isCreate ? null : form.id);
       await onRefresh();
-      if (dateFilter !== 'all' && data.heat?.heatDate !== dateFilter) {
+      if (dateFilter !== 'all' && savedHeat.heatDate !== dateFilter) {
         setDateFilter('all');
       }
-      if (shiftFilter !== 'all' && data.heat?.shiftName !== shiftFilter) {
+      if (shiftFilter !== 'all' && savedHeat.shiftName !== shiftFilter) {
         setShiftFilter('all');
       }
       if (searchQuery.trim() !== '') {
         setSearchQuery('');
       }
-      if (data.heat?.heatDate) {
-        setExpandedOverrides((prev) => ({ ...prev, [data.heat.heatDate]: true }));
+      if (savedHeat.heatDate) {
+        setExpandedOverrides((prev) => ({ ...prev, [savedHeat.heatDate]: true }));
       }
-      if (data.heat?.id) {
-        setInspectorHeatId(data.heat.id);
+      if (savedHeat.id) {
+        setInspectorHeatId(savedHeat.id);
       }
       setModalOpen(false);
       setNotice(
         t(
           lang,
-          'Furnace heat record saved to SQL database.',
+          'Furnace heat record saved.',
           'ফার্নেস হিট রেকর্ড সফলভাবে সংরক্ষিত হয়েছে।',
         ),
       );
@@ -450,9 +448,7 @@ export function SteelMillsView({
     if (!canEdit) return;
     setError(null);
     try {
-      const res = await authFetch(`/api/steel/heats/${heatId}`, { method: 'DELETE' });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to delete heat.');
+      await deleteSteelHeatDual(heatId);
       setDeleteTargetId(null);
       await onRefresh();
       setNotice(t(lang, 'Heat record deleted.', 'হিট রেকর্ডটি মুছে ফেলা হয়েছে।'));
@@ -471,12 +467,7 @@ export function SteelMillsView({
     try {
       const text = await file.text();
       const parsedHeats = parseSteelHeatsCsv(text);
-      const res = await authFetch('/api/steel/heats/import', {
-        method: 'POST',
-        body: JSON.stringify({ heats: parsedHeats }),
-      });
-      const data = await readApiJson(res);
-      if (!res.ok) throw new Error(data.error || 'Failed to import CSV.');
+      const data = await importSteelHeatsDual(parsedHeats);
       await onRefresh();
       setNotice(
         t(
