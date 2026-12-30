@@ -25,6 +25,37 @@ dotenv.config();
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
+const configuredCorsOrigins = (process.env['CORS_ORIGINS'] ?? '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean);
+
+const allowedOrigins = new Set<string>([
+  'https://captainsteel.netlify.app',
+  ...configuredCorsOrigins,
+  ...(process.env['APP_URL'] ? [process.env['APP_URL'].trim()] : []),
+]);
+
+app.use('/api', (req, res, next) => {
+  const origin = req.headers.origin;
+  if (
+    origin &&
+    (allowedOrigins.has(origin) ||
+      /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+      /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(origin))
+  ) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
 const roleEnum = z.enum(['admin', 'rolling_operator', 'steel_operator', 'viewer']);
 
 const rollingShiftSchema = z.object({
@@ -543,6 +574,10 @@ app.delete(
     }
   },
 );
+
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
+});
 
 async function startServer() {
   const isProd = process.env['NODE_ENV'] === 'production';

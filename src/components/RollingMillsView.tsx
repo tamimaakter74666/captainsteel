@@ -38,7 +38,7 @@ import {
   parseRollingSummaryLogMatrix,
 } from '../lib/csvImport.ts';
 import { t } from '../lib/i18n.ts';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch, readApiJson } from '../lib/firebase.ts';
 
 interface RollingMillsViewProps {
   lang: PortalLang;
@@ -241,7 +241,7 @@ export function RollingMillsView({
         method: isCreate ? 'POST' : 'PUT',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to save shift.');
 
       await onRefresh();
@@ -268,7 +268,7 @@ export function RollingMillsView({
       const res = await authFetch(`/api/rolling/shifts/${activeShiftRecord.id}`, {
         method: 'DELETE',
       });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete shift.');
       setConfirmDelete(false);
       setIsEditing(false);
@@ -438,7 +438,7 @@ export function RollingMillsView({
           method: 'POST',
           body: JSON.stringify({ shifts: summaryResult.shifts }),
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Failed to import Rolling summary CSV.');
         await onRefresh();
         setDateFilter('all');
@@ -457,7 +457,7 @@ export function RollingMillsView({
           method: 'POST',
           body: JSON.stringify(parsed),
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Failed to import shift CSV.');
         await onRefresh();
         if (dateFilter !== 'all' && data.shift.shiftDate !== dateFilter) {

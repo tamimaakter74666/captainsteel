@@ -29,7 +29,7 @@ import {
 import { exportSteelHeatsCsv } from '../lib/csvExport.ts';
 import { parseSteelHeatsCsv } from '../lib/csvImport.ts';
 import { getShiftLabel, t } from '../lib/i18n.ts';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch, readApiJson } from '../lib/firebase.ts';
 
 interface SteelMillsViewProps {
   lang: PortalLang;
@@ -413,7 +413,7 @@ export function SteelMillsView({
         method: isCreate ? 'POST' : 'PUT',
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to save furnace heat.');
       await onRefresh();
       if (dateFilter !== 'all' && data.heat?.heatDate !== dateFilter) {
@@ -451,7 +451,7 @@ export function SteelMillsView({
     setError(null);
     try {
       const res = await authFetch(`/api/steel/heats/${heatId}`, { method: 'DELETE' });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to delete heat.');
       setDeleteTargetId(null);
       await onRefresh();
@@ -475,7 +475,7 @@ export function SteelMillsView({
         method: 'POST',
         body: JSON.stringify({ heats: parsedHeats }),
       });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to import CSV.');
       await onRefresh();
       setNotice(

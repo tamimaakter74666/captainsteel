@@ -17,6 +17,7 @@ import {
   clearWorkspaceAccessToken,
   connectGoogleSheets,
   getWorkspaceAccessToken,
+  readApiJson,
 } from '../lib/firebase.ts';
 import {
   extractSpreadsheetId,
@@ -506,7 +507,7 @@ export function GoogleSheetsSyncModal({
           method: 'POST',
           body: JSON.stringify({ heats: readySteelRows }),
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Failed to sync Steel Mills heats.');
         steelInserted = data.insertedCount ?? 0;
         steelSkipped = data.skippedCount ?? 0;
@@ -517,7 +518,7 @@ export function GoogleSheetsSyncModal({
           method: 'POST',
           body: JSON.stringify({ shifts: readyRollingShifts }),
         });
-        const data = await res.json();
+        const data = await readApiJson(res);
         if (!res.ok) throw new Error(data.error || 'Failed to sync Rolling Mills shifts.');
         rollingInserted = data.insertedCount ?? 0;
         rollingSkipped = data.skippedCount ?? 0;

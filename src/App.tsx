@@ -11,7 +11,7 @@ import {
   Sheet,
   Users,
 } from 'lucide-react';
-import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase.ts';
+import { auth, authFetch, logOut, readApiJson, signInWithGoogle } from './lib/firebase.ts';
 import type {
   PortalLang,
   PortalUser,
@@ -101,10 +101,10 @@ export default function App() {
         authFetch('/api/dashboard'),
       ]);
 
-      const meData = await meRes.json();
+      const meData = await readApiJson(meRes);
       if (!meRes.ok) throw new Error(meData.error || 'Failed to load profile.');
 
-      const dashData = await dashRes.json();
+      const dashData = await readApiJson(dashRes);
       if (!dashRes.ok) throw new Error(dashData.error || 'Failed to load production data.');
 
       setPortalUser(meData.user);

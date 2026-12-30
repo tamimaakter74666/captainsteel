@@ -63,6 +63,33 @@ export const logOut = async () => {
   await signOut(auth);
 };
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '');
+
+export function resolveApiUrl(input: string): string {
+  if (/^https?:\/\//i.test(input) || !API_BASE_URL) {
+    return input;
+  }
+  return `${API_BASE_URL}${input.startsWith('/') ? input : `/${input}`}`;
+}
+
+export async function readApiJson<T = Record<string, any>>(res: Response): Promise<T> {
+  const text = await res.text();
+  const trimmed = text.trimStart();
+  if (trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html') || trimmed.startsWith('<')) {
+    throw new Error(
+      'API server returned HTML instead of JSON. This static hosting site does not run the Express/PostgreSQL backend (/api/*). Set VITE_API_BASE_URL or proxy /api/* to your deployed backend server, or use the published Cloud Run app URL.',
+    );
+  }
+  if (!trimmed) {
+    return {} as T;
+  }
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`Invalid server response (${res.status}): expected JSON.`);
+  }
+}
+
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
@@ -75,5 +102,5 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  return fetch(resolveApiUrl(input), { ...init, headers });
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Trash2, UserPlus } from 'lucide-react';
-import { authFetch } from '../lib/firebase.ts';
+import { authFetch, readApiJson } from '../lib/firebase.ts';
 import type { PortalLang, PortalUser, RoleInvite, UserRole } from '../types/portal.ts';
 import { ROLE_LABELS, t } from '../lib/i18n.ts';
 
@@ -28,7 +28,7 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
     setError(null);
     try {
       const res = await authFetch('/api/team');
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to load team accounts.');
       setUsers(data.users ?? []);
       setInvites(data.invites ?? []);
@@ -54,7 +54,7 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
         method: 'POST',
         body: JSON.stringify({ email: email.trim(), role, note: note.trim() }),
       });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to save role assignment.');
       setEmail('');
       setNote('');
@@ -81,7 +81,7 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
         method: 'PATCH',
         body: JSON.stringify({ role: newRole }),
       });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to update role.');
       setUsers((prev) => prev.map((u) => (u.id === userId ? data.user : u)));
       setNotice(t(lang, 'Account role updated.', 'অ্যাকাউন্ট রোল আপডেট হয়েছে।'));
@@ -94,7 +94,7 @@ export function TeamRolesView({ lang, currentUser }: TeamRolesViewProps) {
     setError(null);
     try {
       const res = await authFetch(`/api/team/invites/${inviteId}`, { method: 'DELETE' });
-      const data = await res.json();
+      const data = await readApiJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to remove assignment.');
       setInvites((prev) => prev.filter((i) => i.id !== inviteId));
     } catch (err) {
