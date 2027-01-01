@@ -1,11 +1,33 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
 import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
+import {
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Legend,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  BarChart3,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
+  Eye,
+  HelpCircle,
   Pencil,
   Plus,
   Printer,
@@ -34,11 +56,13 @@ import {
   importSteelHeatsDual,
   saveSteelHeatDual,
 } from '../lib/dualDb.ts';
+import { ReportCommentsSection, ReportPrintHeader, triggerReportPrint } from './ReportPrintLayout.tsx';
 
 interface SteelMillsViewProps {
   lang: PortalLang;
   heats: SteelHeatRecord[];
   canEdit: boolean;
+  preparedBy?: string;
   onRefresh: () => Promise<void>;
 }
 
@@ -66,6 +90,73 @@ interface HeatFormState {
   loadKw: number;
   notes: string;
   supervisor: string;
+}
+
+interface SteelChartTooltipPayload {
+  name?: string;
+  value?: number;
+  color?: string;
+  dataKey?: string;
+  payload?: {
+    fullDate?: string;
+    heats?: number;
+    hotPct?: number;
+  };
+}
+
+function SteelChartTooltip({
+  active,
+  payload,
+  lang,
+}: {
+  active?: boolean;
+  payload?: readonly SteelChartTooltipPayload[];
+  lang: PortalLang;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload;
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg shadow-sm px-3 py-2 text-xs text-slate-800 tabular-nums min-w-[175px]">
+      <div className="font-mono font-bold text-slate-900 pb-1 mb-1 border-b border-slate-100 flex items-center justify-between gap-3">
+        <span>{row?.fullDate || ''}</span>
+        {typeof row?.heats === 'number' && (
+          <span className="text-[11px] font-sans font-medium text-slate-500">
+            {row.heats} {t(lang, 'heats', 'হিট')}
+          </span>
+        )}
+      </div>
+      <div className="space-y-1">
+        {payload.map((item) => {
+          const val = Number(item.value ?? 0);
+          const isKwh = item.dataKey === 'kwhPerMt';
+          return (
+            <div key={String(item.dataKey)} className="flex items-center justify-between gap-4">
+              <span className="flex items-center gap-1.5 text-slate-600">
+                <span
+                  aria-hidden="true"
+                  className="w-2 h-2 rounded-xs shrink-0"
+                  style={{ backgroundColor: item.color || '#64748b' }}
+                />
+                <span>{item.name}</span>
+              </span>
+              <span className="font-mono font-semibold text-slate-900">
+                {isKwh ? val.toFixed(0) : val.toFixed(2)}{' '}
+                <span className="text-[10px] font-normal text-slate-500">
+                  {isKwh ? 'kWh/MT' : 'MT'}
+                </span>
+              </span>
+            </div>
+          );
+        })}
+        {typeof row?.hotPct === 'number' && (
+          <div className="pt-1 mt-1 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{t(lang, 'Hot Charging', 'হট চার্জিং')}</span>
+            <span className="font-mono font-semibold text-amber-800">{row.hotPct.toFixed(1)}%</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function toPickerHHMM(raw: string, fallback: string): string {
@@ -121,12 +212,16 @@ export function SteelMillsView({
   lang,
   heats,
   canEdit,
+  preparedBy,
   onRefresh,
 }: SteelMillsViewProps) {
   const [shiftFilter, setShiftFilter] = useState<'all' | ShiftName>('all');
   const [dateFilter, setDateFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllColumns, setShowAllColumns] = useState(false);
+  const [showChart, setShowChart] = useState(true);
+  const [showGuide, setShowGuide] = useState(false);
+  const [showInspector, setShowInspector] = useState(false);
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [allExpandedMode, setAllExpandedMode] = useState<boolean | null>(null);
   const [customShiftMode, setCustomShiftMode] = useState(false);
@@ -188,7 +283,6 @@ export function SteelMillsView({
       );
   }, [heats, dateFilter, shiftFilter, searchQuery]);
 
-  // Group filtered heats inside each day (newest day first), and inside each day by shift
   const dayGroups = useMemo(() => {
     const byDate = new Map<string, SteelHeatRecord[]>();
     for (const h of filteredHeats) {
@@ -235,6 +329,20 @@ export function SteelMillsView({
         };
       });
   }, [filteredHeats]);
+
+  const chartData = useMemo(
+    () =>
+      [...dayGroups].reverse().map((dg) => ({
+        date: dg.date.slice(5),
+        fullDate: dg.date,
+        grossMt: Number(dg.agg.totalMt.toFixed(2)),
+        netMt: Number(dg.agg.totalNetMt.toFixed(2)),
+        kwhPerMt: Number(dg.agg.avgElecKwhPerMt.toFixed(1)),
+        heats: dg.agg.count,
+        hotPct: dg.agg.hotPctVsField,
+      })),
+    [dayGroups],
+  );
 
   const isDayExpanded = (date: string, index: number): boolean => {
     if (date in expandedOverrides) {
@@ -296,9 +404,9 @@ export function SteelMillsView({
     const lm = calculateSteelHeat(latestHeat);
     const lines = [
       `CAPTAIN STEEL — 15T FURNACE SUMMARY`,
-      `Heats: ${agg.count} | Total: ${agg.totalMt.toFixed(3)} MT (${Math.round(agg.totalWeightKg).toLocaleString()} kg)`,
+      `Heats: ${agg.count} | Gross: ${agg.totalMt.toFixed(3)} MT (${Math.round(agg.totalWeightKg).toLocaleString()} kg) | Net: ${agg.totalNetMt.toFixed(3)} MT`,
       `Latest Heat #${latestHeat.heatNumber} (${latestHeat.heatDate}): ${latestHeat.totalWeightKg.toLocaleString()} kg (${lm.totalMt.toFixed(3)} MT) | Hot: ${latestHeat.hotChargingPcs} pcs (${lm.hotPctVsField.toFixed(2)}% vs field)`,
-      `Rate: ${lm.rateMtPerHr.toFixed(2)} MT/hr | Loss (${latestHeat.burningLossPct}%): ${lm.burningLossKg.toFixed(2)} kg | Net: ${lm.netWeightKg.toFixed(2)} kg`,
+      `Rate: ${lm.rateMtPerHr.toFixed(2)} MT/hr | Energy: ${lm.effectiveKwhPerMt.toFixed(1)} kWh/MT | Loss (${latestHeat.burningLossPct}%): ${lm.burningLossKg.toFixed(2)} kg | Net: ${lm.netWeightKg.toFixed(2)} kg`,
       `Total Burning Loss: ${agg.totalLossKg.toFixed(2)} kg (${agg.totalLossMt.toFixed(3)} MT)`,
     ].join('\n');
     try {
@@ -484,7 +592,31 @@ export function SteelMillsView({
   };
 
   return (
-    <div className="bg-white sm:border sm:border-slate-200 sm:rounded-xl overflow-hidden divide-y divide-slate-200">
+    <div className="space-y-4">
+      <ReportPrintHeader
+        lang={lang}
+        reportTitle={t(
+          lang,
+          'Steel Mill (15T Furnace) Production Report',
+          'স্টিল মিল (১৫ টন ফার্নেস) প্রোডাকশন রিপোর্ট',
+        )}
+        reportSubtitle={t(
+          lang,
+          'Heat-by-Heat Melt Output, Hot Charging, Burning Loss & Energy Consumption',
+          'হিট অনুযায়ী উৎপাদন, হট চার্জিং, বার্নিং লস ও বিদ্যুৎ ব্যবহারের প্রতিবেদন',
+        )}
+        scopeLabel={`${dateFilter === 'all' ? t(lang, 'All dates', 'সব তারিখ') : dateFilter}${
+          shiftFilter !== 'all' ? ` · ${getShiftLabel(shiftFilter, lang)}` : ''
+        }`}
+        preparedBy={preparedBy}
+        metaItems={[
+          { label: t(lang, 'Heats', 'হিট'), value: String(agg.count) },
+          { label: t(lang, 'Gross Output', 'মোট উৎপাদন'), value: `${agg.totalMt.toFixed(3)} MT` },
+          { label: t(lang, 'Net Output', 'নিট উৎপাদন'), value: `${agg.totalNetMt.toFixed(3)} MT` },
+          { label: t(lang, 'Hot %', 'হট %'), value: `${agg.hotPctVsField.toFixed(1)}%` },
+        ]}
+      />
+
       <input
         ref={fileInputRef}
         type="file"
@@ -492,711 +624,933 @@ export function SteelMillsView({
         onChange={(e) => void handleImportCsv(e)}
         className="hidden"
       />
-      {/* Compact page header */}
-      <div className="px-3 sm:px-5 py-2.5 sm:py-3.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate">
-            {t(lang, 'Steel Mill (15T)', 'স্টিল মিল (১৫ টন)')}
-          </h1>
-          <p className="text-[11px] text-slate-500 tabular-nums truncate">
-            {agg.count} {t(lang, 'heats', 'হিট')} · {agg.totalMt.toFixed(2)} MT ·{' '}
-            {t(lang, 'Hot', 'হট')} {agg.hotPctVsField.toFixed(1)}%
-          </p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 no-print">
-          {latestHeat && (
+      {/* Section 1: Header, Actions, & 5-KPI Executive Strip */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200 print-avoid-break">
+        {/* Header Toolbar */}
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
+              {t(lang, 'Steel Mill Operations (15T Furnace)', 'স্টিল মিল অপারেশনস (১৫ টন ফার্নেস)')}
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-500 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>
+                {dateFilter === 'all' ? t(lang, 'All dates', 'সব তারিখ') : dateFilter}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {agg.count} {t(lang, 'heats', 'হিট')}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{agg.totalMt.toFixed(2)} MT</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {t(lang, 'Hot charging', 'হট চার্জিং')} {agg.hotPctVsField.toFixed(1)}%
+              </span>
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 no-print">
             <button
               type="button"
-              onClick={() => void handleCopyBossSummary()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
-              title={t(lang, 'Copy Summary', 'সামারি কপি')}
+              onClick={() => setShowGuide((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                showGuide
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+              }`}
+              title={t(lang, 'How metrics are calculated', 'হিসাব ও নির্দেশিকা দেখুন')}
             >
-              {copiedSummary ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">
-                {copiedSummary ? t(lang, 'Copied', 'কপি') : t(lang, 'Copy', 'কপি')}
-              </span>
+              <HelpCircle className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t(lang, 'Guide', 'নির্দেশিকা')}</span>
             </button>
-          )}
-          {filteredHeats.length > 0 && (
-            <>
+
+            {heats.length > 0 && (
               <button
                 type="button"
-                onClick={() => exportSteelHeatsCsv(filteredHeats)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
-                title="CSV"
+                onClick={() => setShowChart((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                  showChart
+                    ? 'bg-slate-100 border-slate-300 text-slate-900'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                }`}
               >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">CSV</span>
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t(lang, 'Chart', 'চার্ট')}</span>
               </button>
+            )}
+
+            {latestHeat && (
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                onClick={() => void handleCopyBossSummary()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+                title={t(lang, 'Copy Summary Report', 'রিপোর্ট কপি করুন')}
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{t(lang, 'Print', 'প্রিন্ট')}</span>
-              </button>
-            </>
-          )}
-          {canEdit && (
-            <>
-              <button
-                type="button"
-                disabled={importing}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                title={t(lang, 'Import CSV', 'ইম্পোর্ট')}
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
-                  {importing ? t(lang, 'Importing...', 'ইম্পোর্ট...') : t(lang, 'Import', 'ইম্পোর্ট')}
+                {copiedSummary ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>
+                  {copiedSummary ? t(lang, 'Copied', 'কপি হয়েছে') : t(lang, 'Copy Summary', 'সামারি কপি')}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={() => openNewHeat()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t(lang, 'New', 'নতুন')}</span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+            )}
 
-      {!canEdit && (
-        <div className="px-3 sm:px-5 py-2 text-[11px] text-slate-600 bg-slate-50">
-          {t(
-            lang,
-            'Read-only view. Only Steel Mills Operators and Admins can edit.',
-            'শুধু দেখার মোড।',
-          )}
-        </div>
-      )}
+            {filteredHeats.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => exportSteelHeatsCsv(filteredHeats)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                  title="Export CSV"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerReportPrint({
+                      lang,
+                      title: t(
+                        lang,
+                        'Steel Mill (15T Furnace) Report',
+                        'স্টিল মিল (১৫ টন ফার্নেস) রিপোর্ট',
+                      ),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'Print', 'প্রিন্ট')}</span>
+                </button>
+              </>
+            )}
 
-      {error && (
-        <div className="px-3 sm:px-5 py-2.5 text-xs text-red-700 bg-red-50">
-          {error}
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  title={t(lang, 'Import CSV', 'CSV ইম্পোর্ট')}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {importing ? t(lang, 'Importing...', 'ইম্পোর্ট...') : t(lang, 'Import', 'ইম্পোর্ট')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openNewHeat()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-amber-400" />
+                  <span>{t(lang, 'Log Heat', 'নতুন হিট')}</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
-      )}
-      {notice && (
-        <div className="px-3 sm:px-5 py-2.5 text-xs text-emerald-800 bg-emerald-50">
-          {notice}
-        </div>
-      )}
 
-      {/* Unified Flush 5-KPI Strip (matches Furnace Daily Summary sheet) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-x divide-y lg:divide-y-0 divide-slate-200 bg-slate-50/40 tabular-nums">
-        <div className="px-3 sm:px-4 py-2.5">
-          <div className="text-[11px] font-medium text-amber-800 truncate">
-            {t(lang, 'Total Output', 'মোট উৎপাদন')}
-          </div>
-          <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-slate-900">
-            {Math.round(agg.totalWeightKg).toLocaleString()}{' '}
-            <span className="text-[10px] font-normal text-slate-500">kg</span>
-          </div>
-          <div className="text-[10px] text-slate-500 truncate">
-            {agg.count} {t(lang, 'heats', 'হিট')} · {agg.totalMt.toFixed(3)} MT
-          </div>
-        </div>
-        <div className="px-3 sm:px-4 py-2.5">
-          <div className="text-[11px] font-medium text-slate-600 truncate">
-            {t(lang, 'Total Units (kWh)', 'মোট ইউনিট')}
-          </div>
-          <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-slate-900">
-            {Math.round(agg.totalUnitsKwh).toLocaleString()}
-          </div>
-          <div className="text-[10px] text-slate-500 truncate">
-            {t(lang, 'Avg', 'এভারেজ')}: {agg.avgElecKwhPerMt.toFixed(2)} kWh/MT
-          </div>
-        </div>
-        <div className="px-3 sm:px-4 py-2.5">
-          <div className="text-[11px] font-medium text-slate-600 truncate">
-            {t(lang, 'Total Chemical', 'মোট কেমিক্যাল')}
-          </div>
-          <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-slate-900">
-            {Math.round(agg.totalChemKg).toLocaleString()}{' '}
-            <span className="text-[10px] font-normal text-slate-500">kg</span>
-          </div>
-          <div className="text-[10px] text-slate-500 truncate">
-            {t(lang, 'Avg', 'এভারেজ')}: {agg.avgChemGPerKg.toFixed(2)} g/kg
-          </div>
-        </div>
-        <div className="px-3 sm:px-4 py-2.5">
-          <div className="text-[11px] font-medium text-slate-600 truncate">
-            {t(lang, 'Field & Hot Pcs', 'মাঠে ও হট পিস')}
-          </div>
-          <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-amber-800">
-            {agg.totalFieldPcs.toLocaleString()}{' '}
-            <span className="text-[10px] font-normal text-slate-500">pc</span>
-          </div>
-          <div className="text-[10px] text-slate-500 truncate">
-            {t(lang, 'Hot', 'হট')}: {agg.totalHotPcs} pc ({agg.hotPctVsField.toFixed(1)}%)
-          </div>
-        </div>
-        <div className="col-span-2 sm:col-span-1 px-3 sm:px-4 py-2.5">
-          <div className="text-[11px] font-medium text-slate-600 truncate">
-            {t(lang, 'Total Time & Loss', 'মোট সময় ও লস')}
-          </div>
-          <div className="mt-0.5 font-mono text-lg sm:text-xl font-bold text-slate-900">
-            {formatDurationHHMM(agg.totalDurationMin)}{' '}
-            <span className="text-[10px] font-normal text-slate-500">hr</span>
-          </div>
-          <div className="text-[10px] text-slate-500 truncate">
-            {agg.avgRateMtPerHr.toFixed(2)} MT/hr · {t(lang, 'Loss', 'লস')} {agg.totalLossMt.toFixed(3)} MT
-          </div>
-        </div>
-      </div>
-
-      {/* Collapsible Daily Summary & 22-Field Selected Heat Inspector */}
-      {inspectedHeat && (() => {
-        const im = calculateSteelHeat(inspectedHeat);
-        const dayLabel = inspectedHeat.dayBn || getBanglaDayName(inspectedHeat.heatDate) || '—';
-        const inspectedDayHeats = heats.filter((h) => h.heatDate === inspectedHeat.heatDate);
-        const dayAgg = aggregateSteelHeats(inspectedDayHeats);
-        const dailySummaryFields: Array<{ label: string; value: string }> = [
-          { label: t(lang, 'Total Heats', 'মোট হিট'), value: String(dayAgg.count) },
-          {
-            label: t(lang, 'Total Production (kg)', 'মোট উৎপাদন (কেজি)'),
-            value: Math.round(dayAgg.totalWeightKg).toLocaleString(),
-          },
-          {
-            label: t(lang, 'Total Units (kWh)', 'মোট ইউনিট'),
-            value: Math.round(dayAgg.totalUnitsKwh).toLocaleString(),
-          },
-          {
-            label: t(lang, 'Avg Unit (kWh/MT)', 'এভারেজ ইউনিট (প্রতি টন)'),
-            value: dayAgg.avgElecKwhPerMt.toFixed(2),
-          },
-          {
-            label: t(lang, 'Total Chemical (kg)', 'মোট কেমিক্যাল (কেজি)'),
-            value: dayAgg.totalChemKg.toLocaleString(undefined, { maximumFractionDigits: 2 }),
-          },
-          {
-            label: t(lang, 'Avg Chemical (g/kg)', 'কেমিক্যাল এভারেজ (গ্রাম/কেজি)'),
-            value: dayAgg.avgChemGPerKg.toFixed(2),
-          },
-          {
-            label: t(lang, 'Total Field (pcs)', 'মোট মাঠে (পিস)'),
-            value: dayAgg.totalFieldPcs.toLocaleString(),
-          },
-          {
-            label: t(lang, 'Total Time', 'মোট সময়'),
-            value: formatDurationHHMM(dayAgg.totalDurationMin),
-          },
-        ];
-
-        const inspectorFields: Array<{ label: string; value: string }> = [
-          { label: t(lang, 'Heat #', 'হিট নং'), value: inspectedHeat.heatNumber },
-          { label: t(lang, 'Patching Life', 'প্যাচিং লাইফ'), value: String(inspectedHeat.patchingLife || 0) },
-          { label: t(lang, 'Date', 'তারিখ'), value: inspectedHeat.heatDate },
-          { label: t(lang, 'Day', 'বার'), value: dayLabel },
-          { label: t(lang, 'Shift', 'শিফট'), value: getShiftLabel(inspectedHeat.shiftName, lang) },
-          { label: t(lang, 'Heat Start', 'হিট শুরু'), value: inspectedHeat.startTime },
-          { label: t(lang, 'Heat End', 'হিট শেষ'), value: inspectedHeat.endTime },
-          { label: t(lang, 'Total Time', 'মোট সময়'), value: formatDurationHHMM(inspectedHeat.durationMin) },
-          { label: t(lang, 'Billet (ft)', 'বিলেট (ফুট)'), value: String(inspectedHeat.billetFt || 5) },
-          { label: t(lang, 'Hot Charging (pcs)', 'হট চার্জিং (পিস)'), value: String(inspectedHeat.hotChargingPcs) },
-          { label: t(lang, 'Field (pcs)', 'মাঠে (পিস)'), value: String(inspectedHeat.fieldPcs) },
-          {
-            label: t(lang, 'Production (kg)', 'উৎপাদন (কেজি)'),
-            value: Math.round(inspectedHeat.totalWeightKg).toLocaleString(),
-          },
-          {
-            label: t(lang, 'Avg Billet Wt (kg)', 'গড় বিলেট ওজন (কেজি)'),
-            value: im.avgWeightPerPcKg.toFixed(2),
-          },
-          {
-            label: t(lang, 'Units (kWh)', 'ইউনিট'),
-            value: Math.round(im.effectiveUnitsTotal).toLocaleString(),
-          },
-          {
-            label: t(lang, 'Avg Unit (kWh/MT)', 'এভারেজ ইউনিট (প্রতি টন)'),
-            value: im.effectiveKwhPerMt.toFixed(2),
-          },
-          {
-            label: t(lang, 'Chemical (kg)', 'কেমিক্যাল (কেজি)'),
-            value: im.effectiveChemKgTotal.toLocaleString(undefined, { maximumFractionDigits: 2 }),
-          },
-          {
-            label: t(lang, 'Avg Chemical (g/kg)', 'কেমিক্যাল এভারেজ (গ্রাম/কেজি)'),
-            value: im.effectiveChemGPerKg.toFixed(2),
-          },
-          {
-            label: t(lang, 'Mal Loss (kg)', 'মাল লস'),
-            value: Number(inspectedHeat.malLossKg || 0).toLocaleString(),
-          },
-          {
-            label: t(lang, 'Ladle Return (kg)', 'লেডেল ফেরত'),
-            value: Number(inspectedHeat.ladleReturnKg || 0).toLocaleString(),
-          },
-          {
-            label: t(lang, 'Load (KW)', 'লোড (KW)'),
-            value: Number(inspectedHeat.loadKw || 0).toLocaleString(),
-          },
-          {
-            label: t(lang, 'Remarks', 'মন্তব্য'),
-            value: inspectedHeat.notes || '—',
-          },
-          {
-            label: t(lang, 'Supervisor', 'সুপারভাইজার'),
-            value: inspectedHeat.supervisor || '—',
-          },
-        ];
-
-        return (
-          <details className="group print-shadow-none">
-            <summary className="px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer list-none select-none hover:bg-slate-50">
-              <div className="text-xs font-semibold text-slate-900 truncate">
+        {/* Optional Clear Formula & Field Guide (prevents user confusion) */}
+        {showGuide && (
+          <div className="px-4 sm:px-6 py-3.5 bg-amber-50/50 text-xs text-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 no-print">
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '1. Billets & Hot Charging', '১. বিলেট ও হট চার্জিং')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
                 {t(
                   lang,
-                  `22-Field Inspector: #${inspectedHeat.heatNumber} (${inspectedHeat.heatDate})`,
-                  `২২-ফিল্ড ইন্সপেক্টর: হিট #${inspectedHeat.heatNumber} (${inspectedHeat.heatDate})`,
+                  'Field Pcs = total billets cast. Hot Charging % = (Hot Pcs ÷ Field Pcs) × 100.',
+                  'মাঠ পিস = মোট উৎপাদিত বিলেট। হট চার্জিং % = (হট পিস ÷ মাঠ পিস) × ১০০।',
                 )}
-                <span className="ml-2 text-[11px] font-normal text-slate-500 tabular-nums">
-                  {im.totalMt.toFixed(2)} MT · {im.effectiveKwhPerMt.toFixed(0)} kWh/MT ·{' '}
-                  {formatDurationHHMM(inspectedHeat.durationMin)}
-                </span>
-              </div>
-              <span className="text-[11px] text-amber-800 font-medium group-open:hidden">
-                {t(lang, 'Details (22)', 'বিস্তারিত (২২)')}
-              </span>
-            </summary>
-            <div className="border-t border-slate-100 p-3 sm:p-4 space-y-3 bg-slate-50/40">
-              {/* Search summary bar & heat selector */}
-              <div className="flex flex-wrap items-center justify-between gap-2 no-print">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <select
-                    value={inspectedHeat.id}
-                    onChange={(e) => setInspectorHeatId(Number(e.target.value))}
-                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900"
-                  >
-                    {filteredHeats.map((h) => (
-                      <option key={h.id} value={h.id}>
-                        #{h.heatNumber} · {h.heatDate} ({getShiftLabel(h.shiftName, lang)})
-                      </option>
-                    ))}
-                  </select>
-                  <span className="text-[11px] text-slate-500 tabular-nums">
-                    {t(
-                      lang,
-                      `Heat ${inspectedHeatIndex + 1} / ${filteredHeats.length}`,
-                      `হিট ${inspectedHeatIndex + 1} / ${filteredHeats.length} প্রদর্শিত`,
-                    )}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={inspectedHeatIndex <= 0}
-                    onClick={() => stepInspectorHeat('prev')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    <span>{t(lang, 'Prev', 'আগের')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={inspectedHeatIndex >= filteredHeats.length - 1}
-                    onClick={() => stepInspectorHeat('next')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
-                  >
-                    <span>{t(lang, 'Next', 'পরের')}</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={() => openEditHeat(inspectedHeat)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
-                    >
-                      <Pencil className="w-3 h-3" />
-                      <span>{t(lang, 'Edit', 'এডিট')}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Daily Summary (Selected Heat's Date) */}
-              <div>
-                <div className="text-[11px] font-semibold text-slate-700 mb-1.5">
-                  {t(
-                    lang,
-                    `Daily Summary (${inspectedHeat.heatDate})`,
-                    `দৈনিক সামারি (${inspectedHeat.heatDate})`,
-                  )}
-                </div>
-                <div className="rounded-lg border border-slate-200 overflow-hidden">
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 tabular-nums">
-                    {dailySummaryFields.map((f) => (
-                      <div key={f.label} className="bg-sky-50/50 px-3 py-2 flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-600 truncate">{f.label}</span>
-                        <span className="text-xs font-mono font-bold text-slate-900 shrink-0">
-                          {f.value}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* All 22 Fields for Selected Heat */}
-              <div>
-                <div className="text-[11px] font-semibold text-slate-700 mb-1.5">
-                  {t(
-                    lang,
-                    'Selected Heat Details (All 22 Fields)',
-                    'নির্বাচিত হিটের বিস্তারিত তথ্য (সকল ২২টি ফিল্ড)',
-                  )}
-                </div>
-                <div className="rounded-lg border border-slate-200 overflow-hidden">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-px bg-slate-200 tabular-nums">
-                    {inspectorFields.map((f) => (
-                      <div key={f.label} className="bg-white px-3 py-2 flex items-center justify-between gap-3">
-                        <span className="text-[11px] text-slate-500">{f.label}</span>
-                        <span className="text-xs font-mono font-semibold text-slate-900 text-right truncate">
-                          {f.value}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              </p>
             </div>
-          </details>
-        );
-      })()}
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '2. Net Output & Loss', '২. নিট উৎপাদন ও লস')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
+                {t(
+                  lang,
+                  'Gross MT = Total kg ÷ 1000. Net MT = Gross minus Burning Loss % (default 1.5%).',
+                  'মোট টন = কেজি ÷ ১০০০। বার্নিং লস % (সাধারণত ১.৫%) বাদ দিলে নিট উৎপাদন পাওয়া যায়।',
+                )}
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '3. Power & Chemical', '৩. বিদ্যুৎ ও কেমিক্যাল')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
+                {t(
+                  lang,
+                  'kWh/MT = Total Units ÷ Gross MT. Chemical (g/kg) = (Total Chem kg × 1000) ÷ Total kg.',
+                  'প্রতি টন বিদ্যুৎ = মোট ইউনিট ÷ মোট টন। কেমিক্যাল (গ্রাম/কেজি) = (কেজি × ১০০০) ÷ উৎপাদন কেজি।',
+                )}
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '4. Inspect Any Heat', '৪. হিট বিস্তারিত দেখুন')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
+                {t(
+                  lang,
+                  'Click any date row to expand shifts, or click any heat row to inspect all 22 fields.',
+                  'তারিখে ক্লিক করে শিফট খুলুন এবং যেকোনো হিটে ক্লিক করে ২২টি ফিল্ডের পূর্ণ হিসাব দেখুন।',
+                )}
+              </p>
+            </div>
+          </div>
+        )}
 
-      {/* Inline Filter & Search bar */}
-      <div className="px-3 sm:px-5 py-2.5 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center gap-0.5 p-0.5 bg-slate-200/70 rounded-md overflow-x-auto max-w-full">
+        {!canEdit && (
+          <div className="px-4 sm:px-6 py-2 text-xs text-slate-600 bg-slate-50">
+            {t(
+              lang,
+              'View-only access. Contact an Admin if you need permission to log or edit furnace heats.',
+              'শুধু দেখার অনুমতি। হিট যোগ বা এডিট করতে এডমিনের সাথে যোগাযোগ করুন।',
+            )}
+          </div>
+        )}
+
+        {error && (
+          <div className="px-4 sm:px-6 py-2.5 text-xs text-red-700 bg-red-50 flex items-center justify-between gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError(null)} className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div className="px-4 sm:px-6 py-2.5 text-xs text-emerald-800 bg-emerald-50 flex items-center justify-between gap-2">
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* 5-KPI Executive Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-x divide-y lg:divide-y-0 divide-slate-200 bg-slate-50/40 tabular-nums">
+          <div className="px-4 sm:px-5 py-3.5">
+            <div className="text-xs font-semibold text-amber-800 truncate">
+              {t(lang, 'Gross Output', 'মোট উৎপাদন')}
+            </div>
+            <div className="mt-1 font-mono text-lg sm:text-xl font-bold text-slate-900">
+              {agg.totalMt.toFixed(3)}{' '}
+              <span className="text-xs font-normal text-slate-500">MT</span>
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 truncate">
+              {Math.round(agg.totalWeightKg).toLocaleString()} kg · {agg.count}{' '}
+              {t(lang, 'heats', 'হিট')}
+            </div>
+          </div>
+
+          <div className="px-4 sm:px-5 py-3.5">
+            <div className="text-xs font-semibold text-emerald-800 truncate">
+              {t(lang, 'Net After Loss', 'লস বাদে নিট')}
+            </div>
+            <div className="mt-1 font-mono text-lg sm:text-xl font-bold text-emerald-700">
+              {agg.totalNetMt.toFixed(3)}{' '}
+              <span className="text-xs font-normal text-slate-500">MT</span>
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 truncate">
+              {t(lang, 'Loss', 'লস')}: {agg.totalLossMt.toFixed(3)} MT
+            </div>
+          </div>
+
+          <div className="px-4 sm:px-5 py-3.5">
+            <div className="text-xs font-semibold text-slate-700 truncate">
+              {t(lang, 'Billets & Hot %', 'বিলেট ও হট %')}
+            </div>
+            <div className="mt-1 font-mono text-lg sm:text-xl font-bold text-amber-800">
+              {agg.hotPctVsField.toFixed(1)}
+              <span className="text-xs font-normal text-slate-500">%</span>
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 truncate">
+              {agg.totalHotPcs.toLocaleString()} / {agg.totalFieldPcs.toLocaleString()} pc
+            </div>
+          </div>
+
+          <div className="px-4 sm:px-5 py-3.5">
+            <div className="text-xs font-semibold text-slate-700 truncate">
+              {t(lang, 'Power Intensity', 'বিদ্যুৎ খরচ')}
+            </div>
+            <div className="mt-1 font-mono text-lg sm:text-xl font-bold text-slate-900">
+              {agg.avgElecKwhPerMt > 0 ? agg.avgElecKwhPerMt.toFixed(0) : '—'}{' '}
+              <span className="text-xs font-normal text-slate-500">kWh/MT</span>
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 truncate">
+              {Math.round(agg.totalUnitsKwh).toLocaleString()} kWh ·{' '}
+              {agg.avgLoadKw > 0 ? `${Math.round(agg.avgLoadKw)} kW` : '—'}
+            </div>
+          </div>
+
+          <div className="col-span-2 sm:col-span-1 px-4 sm:px-5 py-3.5">
+            <div className="text-xs font-semibold text-slate-700 truncate">
+              {t(lang, 'Melt Rate & Chem', 'গলন হার ও কেমিক্যাল')}
+            </div>
+            <div className="mt-1 font-mono text-lg sm:text-xl font-bold text-slate-900">
+              {agg.avgRateMtPerHr.toFixed(2)}{' '}
+              <span className="text-xs font-normal text-slate-500">MT/hr</span>
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500 truncate">
+              {formatDurationHHMM(agg.totalDurationMin)} hr · {agg.avgChemGPerKg.toFixed(1)} g/kg
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 2: Visual Production & Energy Trend Chart */}
+      {showChart && chartData.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 print-avoid-break">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                {t(lang, 'Daily Furnace Output & Energy Trend', 'দৈনিক ফার্নেস উৎপাদন ও বিদ্যুৎ ধারা')}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {t(
+                  lang,
+                  'Gross vs Net production (MT) and average power usage (kWh/MT) per date',
+                  'প্রতিদিনের মোট বনাম নিট উৎপাদন (MT) এবং গড় বিদ্যুৎ ব্যবহার (kWh/MT)',
+                )}
+              </p>
+            </div>
             <button
               type="button"
-              onClick={() => setShiftFilter('all')}
-              className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                shiftFilter === 'all'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              onClick={() => setShowChart(false)}
+              className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer no-print"
             >
-              {t(lang, 'All', 'সব')}
+              {t(lang, 'Hide chart', 'চার্ট লুকান')}
             </button>
-            {availableShifts.map((mode) => (
+          </div>
+          <div className="h-[220px] sm:h-[240px] w-full">
+            <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+              <ComposedChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <XAxis
+                  dataKey="date"
+                  tick={{ fontSize: 11, fill: '#475569' }}
+                  axisLine={{ stroke: '#CBD5E1' }}
+                  tickLine={false}
+                />
+                <YAxis
+                  yAxisId="left"
+                  tick={{ fontSize: 10, fill: '#475569' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  tick={{ fontSize: 10, fill: '#475569' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  content={(props) => (
+                    <SteelChartTooltip
+                      active={props.active}
+                      payload={props.payload as readonly SteelChartTooltipPayload[] | undefined}
+                      lang={lang}
+                    />
+                  )}
+                />
+                <Legend wrapperStyle={{ fontSize: '11px' }} />
+                <Bar
+                  yAxisId="left"
+                  dataKey="grossMt"
+                  name={t(lang, 'Gross (MT)', 'মোট (MT)')}
+                  fill="#F59E0B"
+                  radius={[3, 3, 0, 0]}
+                  maxBarSize={30}
+                />
+                <Bar
+                  yAxisId="left"
+                  dataKey="netMt"
+                  name={t(lang, 'Net (MT)', 'নিট (MT)')}
+                  fill="#10B981"
+                  radius={[3, 3, 0, 0]}
+                  maxBarSize={30}
+                />
+                <Line
+                  yAxisId="right"
+                  type="monotone"
+                  dataKey="kwhPerMt"
+                  name={t(lang, 'Power (kWh/MT)', 'বিদ্যুৎ (kWh/MT)')}
+                  stroke="#0F172A"
+                  strokeWidth={2}
+                  dot={{ r: 2.5, fill: '#0F172A' }}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+      )}
+
+      {/* Section 3: Filter Bar, Heat Inspector & Grouped Logs */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+        {/* Filter & Search Toolbar */}
+        <div className="px-4 sm:px-6 py-3 bg-slate-50/50 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 no-print">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-0.5 p-0.5 bg-slate-200/70 rounded-lg overflow-x-auto max-w-full">
               <button
-                key={mode}
                 type="button"
-                onClick={() => setShiftFilter(mode)}
-                className={`px-2 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  shiftFilter === mode
-                    ? 'bg-slate-900 text-white'
+                onClick={() => setShiftFilter('all')}
+                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  shiftFilter === 'all'
+                    ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {mode === 'Day Shift'
-                  ? t(lang, 'Day', 'দিন')
-                  : mode === 'Night Shift'
-                    ? t(lang, 'Night', 'রাত')
-                    : getShiftLabel(mode, lang)}
+                {t(lang, 'All Shifts', 'সব শিফট')}
               </button>
-            ))}
-          </div>
+              {availableShifts.map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setShiftFilter(mode)}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    shiftFilter === mode
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {mode === 'Day Shift'
+                    ? t(lang, 'Day', 'দিন')
+                    : mode === 'Night Shift'
+                      ? t(lang, 'Night', 'রাত')
+                      : getShiftLabel(mode, lang)}
+                </button>
+              ))}
+            </div>
 
-          <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-md px-1.5 py-0.5">
-            <input
-              type="date"
-              value={dateFilter === 'all' ? '' : dateFilter}
-              onChange={(e) => setDateFilter(e.target.value || 'all')}
-              aria-label={t(lang, 'Search by date', 'তারিখ দিয়ে খুঁজুন')}
-              title={t(lang, 'Search by date', 'তারিখ দিয়ে খুঁজুন')}
-              className="text-[11px] font-mono font-medium text-slate-800 bg-transparent focus:outline-none py-0.5 cursor-pointer"
-            />
-            {dateFilter !== 'all' && (
+            <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-lg px-2 py-1">
+              <input
+                type="date"
+                value={dateFilter === 'all' ? '' : dateFilter}
+                onChange={(e) => setDateFilter(e.target.value || 'all')}
+                aria-label={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
+                title={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
+                className="text-xs font-mono font-semibold text-slate-800 bg-transparent focus:outline-none py-0.5 cursor-pointer"
+              />
+              {dateFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setDateFilter('all')}
+                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
+                  aria-label="Clear date filter"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <select
+              value={uniqueDates.includes(dateFilter) ? dateFilter : 'all'}
+              onChange={(e) => setDateFilter(e.target.value)}
+              aria-label="Filter heats by recorded date"
+              className="px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none"
+            >
+              <option value="all">
+                {t(lang, `All Dates (${uniqueDates.length})`, `সব তারিখ (${uniqueDates.length})`)}
+              </option>
+              {uniqueDates.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setShowAllColumns((prev) => !prev)}
+              className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                showAllColumns
+                  ? 'bg-slate-900 border-slate-900 text-white'
+                  : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {showAllColumns
+                ? t(lang, 'Standard Columns', 'সংক্ষিপ্ত কলাম')
+                : t(lang, 'All 24 Columns', 'সব ২৪ কলাম')}
+            </button>
+
+            {dayGroups.length > 1 && (
               <button
                 type="button"
-                onClick={() => setDateFilter('all')}
-                className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
-                aria-label="Clear date filter"
+                onClick={toggleExpandAllDays}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-lg border bg-white border-slate-300 text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
               >
-                <X className="w-3 h-3" />
+                {areAllDaysExpanded
+                  ? t(lang, 'Collapse All', 'সব বন্ধ করুন')
+                  : t(lang, 'Expand All', 'সব খুলুন')}
               </button>
             )}
           </div>
 
-          <select
-            value={uniqueDates.includes(dateFilter) ? dateFilter : 'all'}
-            onChange={(e) => setDateFilter(e.target.value)}
-            aria-label="Filter heats by recorded date"
-            className="px-2 py-1 text-[11px] font-medium text-slate-800 bg-white border border-slate-300 rounded-md focus:outline-none"
-          >
-            <option value="all">
-              {t(lang, `All Dates (${uniqueDates.length})`, `সব তারিখ (${uniqueDates.length})`)}
-            </option>
-            {uniqueDates.map((d) => (
-              <option key={d} value={d}>
-                {d}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => setShowAllColumns((prev) => !prev)}
-            className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-              showAllColumns
-                ? 'bg-slate-900 border-slate-900 text-white'
-                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {showAllColumns
-              ? t(lang, 'Compact', 'সংক্ষিপ্ত')
-              : t(lang, 'All Cols (24)', 'সব কলাম')}
-          </button>
-
-          {dayGroups.length > 1 && (
-            <button
-              type="button"
-              onClick={toggleExpandAllDays}
-              className="px-2 py-1 text-[11px] font-medium rounded-md border bg-white border-slate-300 text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              {areAllDaysExpanded
-                ? t(lang, 'Collapse All', 'সব বন্ধ')
-                : t(lang, 'Expand All', 'সব খুলুন')}
-            </button>
-          )}
+          <div className="relative w-full xl:w-64">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t(lang, 'Search date, heat #, supervisor...', 'তারিখ, হিট নং, সুপারভাইজার...')}
+              className="w-full pl-8 pr-7 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="relative w-full sm:w-56">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t(lang, 'Search date, heat #, shift...', 'তারিখ, হিট নং, শিফট খুঁজুন...')}
-            className="w-full pl-8 pr-7 py-1 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-amber-500/25"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
-              aria-label="Clear search"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
+        {/* Selected Heat 22-Field Inspector (clearly labeled & cleanly grouped) */}
+        {inspectedHeat && (() => {
+          const im = calculateSteelHeat(inspectedHeat);
+          const dayLabel = inspectedHeat.dayBn || getBanglaDayName(inspectedHeat.heatDate) || '—';
+          const inspectedDayHeats = heats.filter((h) => h.heatDate === inspectedHeat.heatDate);
+          const dayAgg = aggregateSteelHeats(inspectedDayHeats);
 
-      {/* Day-by-Day Grouped Furnace Logs (all shifts & heats for each day stay inside that day) */}
-      <div className="divide-y divide-slate-200 print-shadow-none">
-        {dayGroups.map((dayGroup, dayIndex) => {
-          const expanded = isDayExpanded(dayGroup.date, dayIndex);
-          const colSpanAll = showAllColumns ? (canEdit ? 26 : 25) : canEdit ? 10 : 9;
-          const shiftCountsText = dayGroup.shiftGroups
-            .map((sg) => `${getShiftLabel(sg.shiftName, lang)}: ${sg.agg.count}`)
-            .join(' · ');
+          const dailySummaryFields: Array<{ label: string; value: string }> = [
+            { label: t(lang, 'Day Heats', 'দিনের মোট হিট'), value: String(dayAgg.count) },
+            {
+              label: t(lang, 'Day Output (kg)', 'দিনের উৎপাদন (কেজি)'),
+              value: Math.round(dayAgg.totalWeightKg).toLocaleString(),
+            },
+            {
+              label: t(lang, 'Total Power (kWh)', 'মোট ইউনিট (kWh)'),
+              value: Math.round(dayAgg.totalUnitsKwh).toLocaleString(),
+            },
+            {
+              label: t(lang, 'Avg Power (kWh/MT)', 'গড় বিদ্যুৎ (kWh/MT)'),
+              value: dayAgg.avgElecKwhPerMt.toFixed(2),
+            },
+            {
+              label: t(lang, 'Total Chemical (kg)', 'মোট কেমিক্যাল (কেজি)'),
+              value: dayAgg.totalChemKg.toLocaleString(undefined, { maximumFractionDigits: 2 }),
+            },
+            {
+              label: t(lang, 'Avg Chemical (g/kg)', 'গড় কেমিক্যাল (গ্রাম/কেজি)'),
+              value: dayAgg.avgChemGPerKg.toFixed(2),
+            },
+            {
+              label: t(lang, 'Total Billets (pcs)', 'মোট বিলেট (পিস)'),
+              value: dayAgg.totalFieldPcs.toLocaleString(),
+            },
+            {
+              label: t(lang, 'Total Melt Time', 'মোট সময়'),
+              value: formatDurationHHMM(dayAgg.totalDurationMin),
+            },
+          ];
+
+          const timingFields = [
+            { label: t(lang, 'Heat #', 'হিট নং'), value: `#${inspectedHeat.heatNumber}` },
+            { label: t(lang, 'Date & Day', 'তারিখ ও বার'), value: `${inspectedHeat.heatDate} (${dayLabel})` },
+            { label: t(lang, 'Shift', 'শিফট'), value: getShiftLabel(inspectedHeat.shiftName, lang) },
+            { label: t(lang, 'Time Window', 'সময়সীমা'), value: `${inspectedHeat.startTime} – ${inspectedHeat.endTime}` },
+            { label: t(lang, 'Duration', 'মোট সময়'), value: `${formatDurationHHMM(inspectedHeat.durationMin)} (${inspectedHeat.durationMin}m)` },
+            { label: t(lang, 'Patching Life', 'প্যাচিং লাইফ'), value: String(inspectedHeat.patchingLife || 0) },
+            { label: t(lang, 'Supervisor', 'সুপারভাইজার'), value: inspectedHeat.supervisor || '—' },
+            { label: t(lang, 'Remarks', 'মন্তব্য'), value: inspectedHeat.notes || '—' },
+          ];
+
+          const billetFields = [
+            { label: t(lang, 'Billet Length', 'বিলেট দৈর্ঘ্য'), value: `${inspectedHeat.billetFt || 5} ft` },
+            { label: t(lang, 'Field Billets', 'মাঠে (পিস)'), value: `${inspectedHeat.fieldPcs} pc` },
+            { label: t(lang, 'Hot Charging', 'হট চার্জিং'), value: `${inspectedHeat.hotChargingPcs} pc (${im.hotPctVsField.toFixed(1)}%)` },
+            { label: t(lang, 'Production Weight', 'মোট উৎপাদন'), value: `${Math.round(inspectedHeat.totalWeightKg).toLocaleString()} kg (${im.totalMt.toFixed(3)} MT)` },
+            { label: t(lang, 'Avg Weight / Billet', 'গড় ওজন / বিলেট'), value: `${im.avgWeightPerPcKg.toFixed(2)} kg` },
+            { label: t(lang, 'Melt Rate', 'উৎপাদন হার'), value: `${im.rateMtPerHr.toFixed(2)} MT/hr` },
+          ];
+
+          const energyLossFields = [
+            { label: t(lang, 'Electricity Units', 'বিদ্যুৎ ইউনিট'), value: `${Math.round(im.effectiveUnitsTotal).toLocaleString()} kWh` },
+            { label: t(lang, 'Power Intensity', 'প্রতি টন বিদ্যুৎ'), value: `${im.effectiveKwhPerMt.toFixed(2)} kWh/MT` },
+            { label: t(lang, 'Furnace Load', 'ফার্নেস লোড'), value: `${Number(inspectedHeat.loadKw || 0).toLocaleString()} kW` },
+            { label: t(lang, 'Chemical Used', 'কেমিক্যাল'), value: `${im.effectiveChemKgTotal.toFixed(1)} kg (${im.effectiveChemGPerKg.toFixed(2)} g/kg)` },
+            { label: t(lang, 'Burning Loss', 'বার্নিং লস'), value: `${im.burningLossKg.toFixed(1)} kg (${inspectedHeat.burningLossPct}%)` },
+            { label: t(lang, 'Mal / Ladle Return', 'মাল / ল্যাডল রিটার্ন'), value: `${Number(inspectedHeat.malLossKg || 0)} / ${Number(inspectedHeat.ladleReturnKg || 0)} kg` },
+          ];
 
           return (
-            <section key={dayGroup.date} className="bg-white">
-              {/* Clickable Day Header Row */}
-              <div
-                role="button"
-                tabIndex={0}
-                aria-expanded={expanded}
-                onClick={() => toggleDayExpanded(dayGroup.date, dayIndex)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    toggleDayExpanded(dayGroup.date, dayIndex);
-                  }
-                }}
-                className={`px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none transition-colors ${
-                  expanded ? 'bg-slate-100/80' : 'bg-slate-50/40 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  {expanded ? (
-                    <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
+            <div className="print-shadow-none">
+              <div className="px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-white">
+                <div className="flex flex-wrap items-center gap-2 min-w-0 text-xs">
+                  <Eye className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                  <span className="font-semibold text-slate-900">
+                    {t(
+                      lang,
+                      `Selected Heat #${inspectedHeat.heatNumber} (${inspectedHeat.heatDate})`,
+                      `নির্বাচিত হিট #${inspectedHeat.heatNumber} (${inspectedHeat.heatDate})`,
+                    )}
+                  </span>
+                  <span className="text-slate-400" aria-hidden="true">·</span>
+                  <span className="font-mono text-slate-600 tabular-nums">
+                    {im.totalMt.toFixed(2)} MT · {im.hotPctVsField.toFixed(1)}% {t(lang, 'Hot', 'হট')} ·{' '}
+                    {im.effectiveKwhPerMt.toFixed(0)} kWh/MT
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowInspector((v) => !v)}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 hover:text-amber-950 cursor-pointer no-print"
+                >
+                  <span>
+                    {showInspector
+                      ? t(lang, 'Hide full breakdown', 'বিস্তারিত লুকান')
+                      : t(lang, 'Inspect all 22 fields', '২২টি ফিল্ড দেখুন')}
+                  </span>
+                  {showInspector ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
                   ) : (
-                    <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                    <ChevronRight className="w-3.5 h-3.5" />
                   )}
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
-                      <span className="font-mono font-bold text-slate-900">{dayGroup.date}</span>
-                      {dayGroup.dayBn && (
-                        <>
-                          <span className="text-slate-300" aria-hidden="true">·</span>
-                          <span className="font-medium text-slate-700">{dayGroup.dayBn}</span>
-                        </>
-                      )}
-                      <span className="text-slate-300" aria-hidden="true">·</span>
-                      <span className="text-[11px] font-semibold text-amber-800 tabular-nums">
-                        {dayGroup.agg.count} {t(lang, 'heats', 'হিট')}
-                      </span>
-                      <span className="hidden sm:inline text-slate-300" aria-hidden="true">·</span>
-                      <span className="hidden sm:inline text-[11px] text-slate-500 tabular-nums">
-                        {shiftCountsText}
-                      </span>
-                    </div>
-                    <div className="sm:hidden text-[10px] text-slate-500 tabular-nums truncate">
-                      {shiftCountsText}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3 sm:gap-4 ml-auto tabular-nums">
-                  <div className="flex items-center gap-2.5 sm:gap-4 text-xs">
-                    <span className="font-mono font-bold text-slate-900">
-                      {dayGroup.agg.totalMt.toFixed(2)}{' '}
-                      <span className="text-[10px] font-normal text-slate-500">MT</span>
-                    </span>
-                    <span className="hidden sm:inline font-mono text-amber-800">
-                      {t(lang, 'Hot', 'হট')} {dayGroup.agg.hotPctVsField.toFixed(1)}%
-                    </span>
-                    <span className="font-mono font-semibold text-emerald-700">
-                      {t(lang, 'Net', 'নিট')} {dayGroup.agg.totalNetMt.toFixed(2)}
-                    </span>
-                    <span className="hidden md:inline font-mono text-[11px] text-slate-500">
-                      {formatDurationHHMM(dayGroup.agg.totalDurationMin)} hr
-                    </span>
-                  </div>
-
-                  {canEdit && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openNewHeat(dayGroup.date);
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold bg-white hover:bg-slate-900 hover:text-white text-slate-800 border border-slate-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 no-print"
-                      title={t(lang, `Add heat on ${dayGroup.date}`, `${dayGroup.date}-এ হিট যোগ করুন`)}
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>{t(lang, 'Heat', 'হিট')}</span>
-                    </button>
-                  )}
-                </div>
+                </button>
               </div>
 
-              {/* Expanded Day Contents: Day Metrics Strip + Shift-grouped Heats Table + Day Total */}
-              {expanded && (
-                <div className="border-t border-slate-200">
-                  <div className="px-3 sm:px-5 py-1.5 bg-slate-50/50 border-b border-slate-100 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-600 tabular-nums">
-                    <span>
-                      <strong>{t(lang, 'Production', 'উৎপাদন')}:</strong>{' '}
-                      <span className="font-mono text-slate-900">
-                        {Math.round(dayGroup.agg.totalWeightKg).toLocaleString()} kg
+              {showInspector && (
+                <div className="border-t border-slate-200 p-4 sm:p-6 space-y-4 bg-slate-50/40">
+                  {/* Inspector navigation bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 no-print">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <select
+                        value={inspectedHeat.id}
+                        onChange={(e) => setInspectorHeatId(Number(e.target.value))}
+                        aria-label={t(lang, 'Select heat to inspect', 'হিট নির্বাচন করুন')}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                      >
+                        {filteredHeats.map((h) => (
+                          <option key={h.id} value={h.id}>
+                            #{h.heatNumber} · {h.heatDate} ({getShiftLabel(h.shiftName, lang)})
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {t(
+                          lang,
+                          `Heat ${inspectedHeatIndex + 1} of ${filteredHeats.length}`,
+                          `হিট ${inspectedHeatIndex + 1} / ${filteredHeats.length}`,
+                        )}
                       </span>
-                    </span>
-                    <span>
-                      <strong>{t(lang, 'Field / Hot', 'মাঠে / হট')}:</strong>{' '}
-                      <span className="font-mono text-slate-900">
-                        {dayGroup.agg.totalFieldPcs} / {dayGroup.agg.totalHotPcs} pc
-                      </span>
-                    </span>
-                    <span>
-                      <strong>{t(lang, 'Units', 'ইউনিট')}:</strong>{' '}
-                      <span className="font-mono text-slate-900">
-                        {Math.round(dayGroup.agg.totalUnitsKwh).toLocaleString()} kWh (
-                        {dayGroup.agg.avgElecKwhPerMt.toFixed(1)}/MT)
-                      </span>
-                    </span>
-                    <span>
-                      <strong>{t(lang, 'Chem', 'কেমিক্যাল')}:</strong>{' '}
-                      <span className="font-mono text-slate-900">
-                        {dayGroup.agg.totalChemKg.toFixed(1)} kg ({dayGroup.agg.avgChemGPerKg.toFixed(2)} g/kg)
-                      </span>
-                    </span>
-                    <span>
-                      <strong>{t(lang, 'Avg Rate', 'গড় হার')}:</strong>{' '}
-                      <span className="font-mono text-slate-900">
-                        {dayGroup.agg.avgRateMtPerHr.toFixed(2)} MT/hr
-                      </span>
-                    </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={inspectedHeatIndex <= 0}
+                        onClick={() => stepInspectorHeat('prev')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                        <span>{t(lang, 'Prev', 'আগের')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inspectedHeatIndex >= filteredHeats.length - 1}
+                        onClick={() => stepInspectorHeat('next')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                      >
+                        <span>{t(lang, 'Next', 'পরের')}</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openEditHeat(inspectedHeat)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>{t(lang, 'Edit Heat', 'এডিট')}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="overflow-x-auto custom-scrollbar">
-                    <table className="w-full text-left border-collapse text-xs tabular-nums">
-                      <thead>
-                        <tr className="bg-slate-900 text-slate-100 whitespace-nowrap">
-                          {showAllColumns && (
-                            <th className="py-2 px-2.5 sm:px-3 font-semibold">{t(lang, 'Date', 'তারিখ')}</th>
-                          )}
-                          <th className="py-2 px-2.5 sm:px-3 font-semibold">{t(lang, '#', 'নং')}</th>
-                          <th className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2 px-2.5 font-semibold`}>
-                            {t(lang, 'Time', 'সময়')}
-                          </th>
-                          {showAllColumns && (
-                            <>
-                              <th className="py-2 px-2.5 font-medium">{t(lang, 'Shift', 'শিফট')}</th>
-                              <th className="py-2 px-2.5 font-medium">{t(lang, 'Start', 'শুরু')}</th>
-                              <th className="py-2 px-2.5 font-medium">{t(lang, 'End', 'শেষ')}</th>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Min', 'মিনিট')}</th>
-                            </>
-                          )}
-                          <th className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 font-medium text-right`}>
-                            {t(lang, 'Hrs', 'ঘণ্টা')}
-                          </th>
-                          <th className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2 px-2.5 font-medium text-right`}>
-                            {t(lang, 'Field', 'মাঠে')}
-                          </th>
-                          <th className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 font-medium text-right`}>
-                            {t(lang, 'Hot Pcs', 'হট পিস')}
-                          </th>
-                          {showAllColumns && (
-                            <>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Total Pcs', 'মোট পিস')}</th>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Total kg', 'মোট কেজি')}</th>
-                            </>
-                          )}
-                          <th className="py-2 px-2 font-medium text-right">{t(lang, 'MT', 'টন')}</th>
-                          {showAllColumns && (
-                            <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Avg kg/pc', 'গড় কেজি')}</th>
-                          )}
-                          <th className="py-2 px-2 font-medium text-right">{t(lang, 'Hot %', 'হট %')}</th>
-                          {showAllColumns && (
-                            <>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Hot % (Tot)', 'হট % (মোট)')}</th>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Hot Wt kg', 'হট ওজন কেজি')}</th>
-                            </>
-                          )}
-                          <th className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 font-medium text-right`}>
-                            {t(lang, 'Rate', 'হার')}
-                          </th>
-                          {showAllColumns && (
-                            <>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Rate kg/min', 'হার কেজি/মি')}</th>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Loss kg', 'লস কেজি')}</th>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Loss MT', 'লস টন')}</th>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Net kg', 'নিট কেজি')}</th>
-                            </>
-                          )}
-                          <th className="py-2 px-2 font-medium text-right">{t(lang, 'Net MT', 'নিট')}</th>
-                          {showAllColumns && (
-                            <>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'kWh/MT', 'বিদ্যুৎ')}</th>
-                              <th className="py-2 px-2.5 font-medium text-right">{t(lang, 'Chem g/kg', 'কেমিক্যাল')}</th>
-                            </>
-                          )}
-                          {canEdit && (
-                            <th className="py-2 px-2 sm:px-3 font-medium text-right no-print">
-                              {t(lang, 'Act', 'অ্যাকশন')}
+                  {/* Grouped 3-column details for immediate clarity */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 tabular-nums">
+                    <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                      <h3 className="text-xs font-bold text-slate-900 pb-2 mb-2 border-b border-slate-100">
+                        {t(lang, '1. Timing & Shift', '১. সময় ও শিফট')}
+                      </h3>
+                      <dl className="space-y-1.5 text-xs">
+                        {timingFields.map((f) => (
+                          <div key={f.label} className="flex justify-between gap-2">
+                            <dt className="text-slate-500">{f.label}</dt>
+                            <dd className="font-mono font-semibold text-slate-900 text-right">{f.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                      <h3 className="text-xs font-bold text-amber-900 pb-2 mb-2 border-b border-slate-100">
+                        {t(lang, '2. Billets & Production', '২. বিলেট ও উৎপাদন')}
+                      </h3>
+                      <dl className="space-y-1.5 text-xs">
+                        {billetFields.map((f) => (
+                          <div key={f.label} className="flex justify-between gap-2">
+                            <dt className="text-slate-500">{f.label}</dt>
+                            <dd className="font-mono font-semibold text-slate-900 text-right">{f.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+
+                    <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                      <h3 className="text-xs font-bold text-sky-900 pb-2 mb-2 border-b border-slate-100">
+                        {t(lang, '3. Energy, Chem & Losses', '৩. বিদ্যুৎ, কেমিক্যাল ও লস')}
+                      </h3>
+                      <dl className="space-y-1.5 text-xs">
+                        {energyLossFields.map((f) => (
+                          <div key={f.label} className="flex justify-between gap-2">
+                            <dt className="text-slate-500">{f.label}</dt>
+                            <dd className="font-mono font-semibold text-slate-900 text-right">{f.value}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  </div>
+
+                  {/* Day Totals for Selected Heat's Date */}
+                  <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+                    <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-800">
+                      {t(
+                        lang,
+                        `Full Day Summary (${inspectedHeat.heatDate})`,
+                        `সম্পূর্ণ দিনের সারসংক্ষেপ (${inspectedHeat.heatDate})`,
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-y divide-slate-100 tabular-nums">
+                      {dailySummaryFields.map((f) => (
+                        <div key={f.label} className="px-3.5 py-2 flex items-center justify-between gap-2 text-xs">
+                          <span className="text-slate-500 truncate">{f.label}</span>
+                          <span className="font-mono font-bold text-slate-900 shrink-0">{f.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Day-by-Day Grouped Furnace Logs */}
+        <div className="divide-y divide-slate-200 print-shadow-none">
+          {dayGroups.map((dayGroup, dayIndex) => {
+            const expanded = isDayExpanded(dayGroup.date, dayIndex);
+            const colSpanAll = showAllColumns ? (canEdit ? 26 : 25) : canEdit ? 10 : 9;
+            const shiftCountsText = dayGroup.shiftGroups
+              .map((sg) => `${getShiftLabel(sg.shiftName, lang)}: ${sg.agg.count}`)
+              .join(' · ');
+
+            return (
+              <div key={dayGroup.date} className="bg-white">
+                {/* Clickable Day Header Row */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-expanded={expanded}
+                  onClick={() => toggleDayExpanded(dayGroup.date, dayIndex)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      toggleDayExpanded(dayGroup.date, dayIndex);
+                    }
+                  }}
+                  className={`px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none transition-colors ${
+                    expanded ? 'bg-slate-50' : 'bg-white hover:bg-slate-50/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {expanded ? (
+                      <ChevronDown className="w-4 h-4 text-slate-600 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm">
+                        <span className="font-mono font-bold text-slate-900">{dayGroup.date}</span>
+                        {dayGroup.dayBn && (
+                          <>
+                            <span className="text-slate-300" aria-hidden="true">·</span>
+                            <span className="font-medium text-slate-700">{dayGroup.dayBn}</span>
+                          </>
+                        )}
+                        <span className="text-slate-300" aria-hidden="true">·</span>
+                        <span className="text-xs font-semibold text-amber-800 tabular-nums">
+                          {dayGroup.agg.count} {t(lang, 'heats', 'হিট')}
+                        </span>
+                        <span className="hidden sm:inline text-slate-300" aria-hidden="true">·</span>
+                        <span className="hidden sm:inline text-xs text-slate-500 tabular-nums">
+                          {shiftCountsText}
+                        </span>
+                      </div>
+                      <div className="sm:hidden text-[11px] text-slate-500 tabular-nums truncate">
+                        {shiftCountsText}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3 sm:gap-4 ml-auto tabular-nums">
+                    <div className="flex items-center gap-3 sm:gap-4 text-xs">
+                      <span className="font-mono font-bold text-slate-900">
+                        {dayGroup.agg.totalMt.toFixed(2)}{' '}
+                        <span className="text-[11px] font-normal text-slate-500">MT</span>
+                      </span>
+                      <span className="hidden sm:inline font-mono text-amber-800">
+                        {t(lang, 'Hot', 'হট')} {dayGroup.agg.hotPctVsField.toFixed(1)}%
+                      </span>
+                      <span className="font-mono font-semibold text-emerald-700">
+                        {t(lang, 'Net', 'নিট')} {dayGroup.agg.totalNetMt.toFixed(2)}
+                      </span>
+                      <span className="hidden md:inline font-mono text-xs text-slate-500">
+                        {formatDurationHHMM(dayGroup.agg.totalDurationMin)} hr
+                      </span>
+                    </div>
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openNewHeat(dayGroup.date);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-white hover:bg-slate-900 hover:text-white text-slate-800 border border-slate-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 no-print"
+                        title={t(lang, `Add heat on ${dayGroup.date}`, `${dayGroup.date}-এ হিট যোগ করুন`)}
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{t(lang, 'Add Heat', 'হিট')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Expanded Day Contents */}
+                {expanded && (
+                  <div className="border-t border-slate-200">
+                    <div className="px-4 sm:px-6 py-2 bg-slate-50/50 border-b border-slate-200 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-slate-600 tabular-nums">
+                      <span>
+                        <strong className="text-slate-800">{t(lang, 'Production', 'উৎপাদন')}:</strong>{' '}
+                        <span className="font-mono text-slate-900">
+                          {Math.round(dayGroup.agg.totalWeightKg).toLocaleString()} kg
+                        </span>
+                      </span>
+                      <span>
+                        <strong className="text-slate-800">{t(lang, 'Field / Hot', 'মাঠে / হট')}:</strong>{' '}
+                        <span className="font-mono text-slate-900">
+                          {dayGroup.agg.totalFieldPcs} / {dayGroup.agg.totalHotPcs} pc
+                        </span>
+                      </span>
+                      <span>
+                        <strong className="text-slate-800">{t(lang, 'Power', 'বিদ্যুৎ')}:</strong>{' '}
+                        <span className="font-mono text-slate-900">
+                          {Math.round(dayGroup.agg.totalUnitsKwh).toLocaleString()} kWh (
+                          {dayGroup.agg.avgElecKwhPerMt.toFixed(1)}/MT)
+                        </span>
+                      </span>
+                      <span>
+                        <strong className="text-slate-800">{t(lang, 'Chemical', 'কেমিক্যাল')}:</strong>{' '}
+                        <span className="font-mono text-slate-900">
+                          {dayGroup.agg.totalChemKg.toFixed(1)} kg ({dayGroup.agg.avgChemGPerKg.toFixed(2)} g/kg)
+                        </span>
+                      </span>
+                      <span>
+                        <strong className="text-slate-800">{t(lang, 'Avg Rate', 'গড় হার')}:</strong>{' '}
+                        <span className="font-mono text-slate-900">
+                          {dayGroup.agg.avgRateMtPerHr.toFixed(2)} MT/hr
+                        </span>
+                      </span>
+                    </div>
+
+                    <div className="overflow-x-auto custom-scrollbar">
+                      <table className="w-full text-left border-collapse text-xs tabular-nums">
+                        <thead>
+                          <tr className="bg-slate-50 text-slate-600 border-b border-slate-200 whitespace-nowrap">
+                            {showAllColumns && (
+                              <th className="py-2.5 px-3 font-semibold">{t(lang, 'Date', 'তারিখ')}</th>
+                            )}
+                            <th className="py-2.5 px-3 sm:px-4 font-semibold">{t(lang, 'Heat #', 'হিট নং')}</th>
+                            <th className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2.5 px-2.5 font-semibold`}>
+                              {t(lang, 'Time Window', 'সময়')}
                             </th>
-                          )}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 whitespace-nowrap">
-                        {dayGroup.shiftGroups.map((shiftGroup) => (
-                          <FragmentRows
-                            key={`${dayGroup.date}-${shiftGroup.shiftName}`}
-                            shiftHeader={
+                            {showAllColumns && (
+                              <>
+                                <th className="py-2.5 px-2.5 font-semibold">{t(lang, 'Shift', 'শিফট')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold">{t(lang, 'Start', 'শুরু')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold">{t(lang, 'End', 'শেষ')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Min', 'মিনিট')}</th>
+                              </>
+                            )}
+                            <th className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 font-semibold text-right`}>
+                              {t(lang, 'Hours', 'ঘণ্টা')}
+                            </th>
+                            <th className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2.5 px-2.5 font-semibold text-right`}>
+                              {t(lang, 'Billets (Pcs)', 'বিলেট (পিস)')}
+                            </th>
+                            <th className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 font-semibold text-right`}>
+                              {t(lang, 'Hot Pcs', 'হট পিস')}
+                            </th>
+                            {showAllColumns && (
+                              <>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Total Pcs', 'মোট পিস')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Weight (kg)', 'ওজন (কেজি)')}</th>
+                              </>
+                            )}
+                            <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Gross MT', 'মোট MT')}</th>
+                            {showAllColumns && (
+                              <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Avg kg/pc', 'গড় কেজি')}</th>
+                            )}
+                            <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Hot %', 'হট %')}</th>
+                            {showAllColumns && (
+                              <>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Hot % (Tot)', 'হট % (মোট)')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Hot Wt (kg)', 'হট ওজন কেজি')}</th>
+                              </>
+                            )}
+                            <th className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 font-semibold text-right`}>
+                              {t(lang, 'Rate (MT/hr)', 'হার (MT/hr)')}
+                            </th>
+                            {showAllColumns && (
+                              <>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Rate kg/min', 'হার কেজি/মি')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Loss kg', 'লস কেজি')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Loss MT', 'লস টন')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Net kg', 'নিট কেজি')}</th>
+                              </>
+                            )}
+                            <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Net MT', 'নিট MT')}</th>
+                            {showAllColumns && (
+                              <>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'kWh/MT', 'বিদ্যুৎ')}</th>
+                                <th className="py-2.5 px-2.5 font-semibold text-right">{t(lang, 'Chem g/kg', 'কেমিক্যাল')}</th>
+                              </>
+                            )}
+                            {canEdit && (
+                              <th className="py-2.5 px-3 sm:px-4 font-semibold text-right no-print">
+                                {t(lang, 'Actions', 'অ্যাকশন')}
+                              </th>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 whitespace-nowrap">
+                          {dayGroup.shiftGroups.map((shiftGroup) => (
+                            <Fragment key={`${dayGroup.date}-${shiftGroup.shiftName}`}>
                               <tr className="bg-amber-50/60 border-y border-slate-200">
-                                <td colSpan={colSpanAll} className="py-1.5 px-2.5 sm:px-3">
-                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <td colSpan={colSpanAll} className="py-2 px-3 sm:px-4">
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                                     <div className="flex items-center gap-2">
                                       <span className="font-bold text-slate-900">
                                         {getShiftLabel(shiftGroup.shiftName, lang)}
@@ -1224,14 +1578,14 @@ export function SteelMillsView({
                                         <button
                                           type="button"
                                           onClick={() => openNewHeat(dayGroup.date, shiftGroup.shiftName)}
-                                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white hover:bg-slate-900 hover:text-white text-slate-700 border border-slate-300 transition-colors cursor-pointer no-print"
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-white hover:bg-slate-900 hover:text-white text-slate-700 border border-slate-300 transition-colors cursor-pointer no-print"
                                           title={t(
                                             lang,
                                             `Add heat to ${getShiftLabel(shiftGroup.shiftName, lang)}`,
                                             `${getShiftLabel(shiftGroup.shiftName, lang)}-এ হিট যোগ করুন`,
                                           )}
                                         >
-                                          <Plus className="w-2.5 h-2.5" />
+                                          <Plus className="w-3 h-3" />
                                           <span>{t(lang, 'Add', 'যোগ')}</span>
                                         </button>
                                       )}
@@ -1239,786 +1593,758 @@ export function SteelMillsView({
                                   </div>
                                 </td>
                               </tr>
-                            }
-                            rows={shiftGroup.rows.map(({ heat: h, metrics: m }) => {
-                              const isInspected = inspectedHeat?.id === h.id;
-                              return (
-                                <tr
-                                  key={h.id}
-                                  onClick={() => setInspectorHeatId(h.id)}
-                                  className={`cursor-pointer transition-colors ${
-                                    isInspected ? 'bg-amber-50/70' : 'hover:bg-slate-50/80'
-                                  }`}
-                                >
-                                  {showAllColumns && (
-                                    <td className="py-2 px-2.5 sm:px-3 font-mono text-slate-600">
-                                      {h.heatDate}
+                              {shiftGroup.rows.map(({ heat: h, metrics: m }) => {
+                                const isInspected = inspectedHeat?.id === h.id;
+                                return (
+                                  <tr
+                                    key={h.id}
+                                    onClick={() => {
+                                      setInspectorHeatId(h.id);
+                                      setShowInspector(true);
+                                    }}
+                                    title={t(lang, 'Click to inspect all 22 fields', 'বিস্তারিত ২২টি ফিল্ড দেখতে ক্লিক করুন')}
+                                    className={`cursor-pointer transition-colors ${
+                                      isInspected ? 'bg-amber-50/70' : 'hover:bg-slate-50/80'
+                                    }`}
+                                  >
+                                    {showAllColumns && (
+                                      <td className="py-2.5 px-3 font-mono text-slate-600">
+                                        {h.heatDate}
+                                      </td>
+                                    )}
+                                    <td className="py-2.5 px-3 sm:px-4 font-mono font-semibold text-slate-900">
+                                      #{h.heatNumber}
+                                      <span className="md:hidden ml-1.5 text-[11px] font-normal text-slate-500">
+                                        {h.startTime}–{h.endTime}
+                                      </span>
                                     </td>
-                                  )}
-                                  <td className="py-2 px-2.5 sm:px-3 font-mono font-semibold text-slate-900">
-                                    #{h.heatNumber}
-                                    <span className="md:hidden ml-1.5 text-[10px] font-normal text-slate-500">
-                                      {h.startTime}–{h.endTime}
-                                    </span>
-                                  </td>
-                                  <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2 px-2.5 font-mono text-slate-600`}>
-                                    {h.startTime} – {h.endTime}
-                                  </td>
-                                  {showAllColumns && (
-                                    <>
-                                      <td className="py-2 px-2.5 text-slate-700">
-                                        {getShiftLabel(h.shiftName, lang)}
-                                      </td>
-                                      <td className="py-2 px-2.5 font-mono text-slate-600">{h.startTime}</td>
-                                      <td className="py-2 px-2.5 font-mono text-slate-600">{h.endTime}</td>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {h.durationMin}
-                                      </td>
-                                    </>
-                                  )}
-                                  <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums text-slate-700`}>
-                                    {m.durationHrs.toFixed(2)}
-                                  </td>
-                                  <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums text-slate-800`}>
-                                    {h.fieldPcs}
-                                  </td>
-                                  <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums text-orange-700 font-medium`}>
-                                    {h.hotChargingPcs}
-                                  </td>
-                                  {showAllColumns && (
-                                    <>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-900 font-medium">
-                                        {m.totalPcs}
-                                      </td>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-900">
-                                        {h.totalWeightKg.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                                      </td>
-                                    </>
-                                  )}
-                                  <td className="py-2 px-2 text-right font-mono tabular-nums font-semibold text-slate-900">
-                                    {m.totalMt.toFixed(2)}
-                                  </td>
-                                  {showAllColumns && (
-                                    <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600">
-                                      {m.avgWeightPerPcKg.toFixed(2)}
+                                    <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2.5 px-2.5 font-mono text-slate-600`}>
+                                      {h.startTime} – {h.endTime}
                                     </td>
-                                  )}
-                                  <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-800">
-                                    {m.hotPctVsField.toFixed(1)}%
-                                  </td>
-                                  {showAllColumns && (
-                                    <>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600">
-                                        {m.hotPctVsTotal.toFixed(2)}%
-                                      </td>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-orange-700">
-                                        {Math.round(m.hotWeightKg).toLocaleString()}
-                                      </td>
-                                    </>
-                                  )}
-                                  <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums text-slate-800`}>
-                                    {m.rateMtPerHr.toFixed(2)}
-                                  </td>
-                                  {showAllColumns && (
-                                    <>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600">
-                                        {m.rateKgPerMin.toFixed(2)}
-                                      </td>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600">
-                                        {m.burningLossKg.toFixed(2)}
-                                      </td>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-600">
-                                        {m.burningLossMt.toFixed(3)}
-                                      </td>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-800">
-                                        {m.netWeightKg.toLocaleString(undefined, {
-                                          minimumFractionDigits: 2,
-                                          maximumFractionDigits: 2,
-                                        })}
-                                      </td>
-                                    </>
-                                  )}
-                                  <td className="py-2 px-2 text-right font-mono tabular-nums font-medium text-emerald-700">
-                                    {m.netWeightMt.toFixed(2)}
-                                  </td>
-                                  {showAllColumns && (
-                                    <>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {m.effectiveKwhPerMt.toFixed(2)}
-                                      </td>
-                                      <td className="py-2 px-2.5 text-right font-mono tabular-nums text-slate-700">
-                                        {m.effectiveChemGPerKg.toFixed(2)}
-                                      </td>
-                                    </>
-                                  )}
-                                  {canEdit && (
-                                    <td
-                                      className="py-2 px-2 sm:px-3 text-right no-print"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      {deleteTargetId === h.id ? (
-                                        <span className="inline-flex items-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleDelete(h.id)}
-                                            className="px-2 py-0.5 text-[11px] bg-red-600 text-white rounded hover:bg-red-700 cursor-pointer"
-                                          >
-                                            {t(lang, 'Yes', 'হ্যাঁ')}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setDeleteTargetId(null)}
-                                            className="px-2 py-0.5 text-[11px] bg-slate-200 text-slate-700 rounded hover:bg-slate-300 cursor-pointer"
-                                          >
-                                            {t(lang, 'No', 'না')}
-                                          </button>
-                                        </span>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-2">
-                                          <button
-                                            type="button"
-                                            onClick={() => openEditHeat(h)}
-                                            className="text-slate-500 hover:text-slate-900 cursor-pointer"
-                                            aria-label="Edit heat"
-                                          >
-                                            <Pencil className="w-3.5 h-3.5" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setDeleteTargetId(h.id)}
-                                            className="text-red-500 hover:text-red-700 cursor-pointer"
-                                            aria-label="Delete heat"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5" />
-                                          </button>
-                                        </span>
-                                      )}
+                                    {showAllColumns && (
+                                      <>
+                                        <td className="py-2.5 px-2.5 text-slate-700">
+                                          {getShiftLabel(h.shiftName, lang)}
+                                        </td>
+                                        <td className="py-2.5 px-2.5 font-mono text-slate-600">{h.startTime}</td>
+                                        <td className="py-2.5 px-2.5 font-mono text-slate-600">{h.endTime}</td>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">
+                                          {h.durationMin}
+                                        </td>
+                                      </>
+                                    )}
+                                    <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700`}>
+                                      {m.durationHrs.toFixed(2)}
                                     </td>
-                                  )}
-                                </tr>
-                              );
-                            })}
-                          />
-                        ))}
-                      </tbody>
-                      <tfoot>
-                        <tr className="bg-slate-900 text-white font-semibold whitespace-nowrap">
-                          {showAllColumns && <td className="py-2 px-2.5 sm:px-3 font-mono">{dayGroup.date}</td>}
-                          <td className="py-2 px-2.5 sm:px-3">
-                            {dayGroup.agg.count} {t(lang, 'Day Total', 'দিনের মোট')}
-                          </td>
-                          <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2 px-2.5 text-slate-300 font-mono`}>
-                            {dayGroup.shiftGroups.length} {t(lang, 'shifts', 'শিফট')}
-                          </td>
-                          {showAllColumns && (
-                            <>
-                              <td className="py-2 px-2.5" />
-                              <td className="py-2 px-2.5" />
-                              <td className="py-2 px-2.5" />
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.totalDurationMin}
-                              </td>
-                            </>
-                          )}
-                          <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums`}>
-                            {dayGroup.agg.totalDurationHrs.toFixed(2)}
-                          </td>
-                          <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums`}>
-                            {dayGroup.agg.totalFieldPcs}
-                          </td>
-                          <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums`}>
-                            {dayGroup.agg.totalHotPcs}
-                          </td>
-                          {showAllColumns && (
-                            <>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.totalPcs}
-                              </td>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.totalWeightKg.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                              </td>
-                            </>
-                          )}
-                          <td className="py-2 px-2 text-right font-mono tabular-nums">
-                            {dayGroup.agg.totalMt.toFixed(2)}
-                          </td>
-                          {showAllColumns && (
-                            <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                              {dayGroup.agg.avgWeightPerPcKg.toFixed(2)}
+                                    <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-800`}>
+                                      {h.fieldPcs}
+                                    </td>
+                                    <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums text-orange-700 font-medium`}>
+                                      {h.hotChargingPcs}
+                                    </td>
+                                    {showAllColumns && (
+                                      <>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-900 font-medium">
+                                          {m.totalPcs}
+                                        </td>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-900">
+                                          {h.totalWeightKg.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                                        </td>
+                                      </>
+                                    )}
+                                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-slate-900">
+                                      {m.totalMt.toFixed(2)}
+                                    </td>
+                                    {showAllColumns && (
+                                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-600">
+                                        {m.avgWeightPerPcKg.toFixed(2)}
+                                      </td>
+                                    )}
+                                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-amber-800">
+                                      {m.hotPctVsField.toFixed(1)}%
+                                    </td>
+                                    {showAllColumns && (
+                                      <>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-600">
+                                          {m.hotPctVsTotal.toFixed(2)}%
+                                        </td>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-orange-700">
+                                          {Math.round(m.hotWeightKg).toLocaleString()}
+                                        </td>
+                                      </>
+                                    )}
+                                    <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-800`}>
+                                      {m.rateMtPerHr.toFixed(2)}
+                                    </td>
+                                    {showAllColumns && (
+                                      <>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-600">
+                                          {m.rateKgPerMin.toFixed(2)}
+                                        </td>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-600">
+                                          {m.burningLossKg.toFixed(2)}
+                                        </td>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-600">
+                                          {m.burningLossMt.toFixed(3)}
+                                        </td>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-800">
+                                          {m.netWeightKg.toLocaleString(undefined, {
+                                            minimumFractionDigits: 2,
+                                            maximumFractionDigits: 2,
+                                          })}
+                                        </td>
+                                      </>
+                                    )}
+                                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-medium text-emerald-700">
+                                      {m.netWeightMt.toFixed(2)}
+                                    </td>
+                                    {showAllColumns && (
+                                      <>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">
+                                          {m.effectiveKwhPerMt.toFixed(2)}
+                                        </td>
+                                        <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-700">
+                                          {m.effectiveChemGPerKg.toFixed(2)}
+                                        </td>
+                                      </>
+                                    )}
+                                    {canEdit && (
+                                      <td
+                                        className="py-2.5 px-3 sm:px-4 text-right no-print"
+                                        onClick={(e) => e.stopPropagation()}
+                                      >
+                                        {deleteTargetId === h.id ? (
+                                          <span className="inline-flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleDelete(h.id)}
+                                              className="px-2 py-0.5 text-[11px] bg-red-600 text-white rounded hover:bg-red-700 cursor-pointer"
+                                            >
+                                              {t(lang, 'Yes', 'হ্যাঁ')}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setDeleteTargetId(null)}
+                                              className="px-2 py-0.5 text-[11px] bg-slate-200 text-slate-700 rounded hover:bg-slate-300 cursor-pointer"
+                                            >
+                                              {t(lang, 'No', 'না')}
+                                            </button>
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center gap-2">
+                                            <button
+                                              type="button"
+                                              onClick={() => openEditHeat(h)}
+                                              className="text-slate-500 hover:text-slate-900 cursor-pointer p-1"
+                                              aria-label="Edit heat"
+                                            >
+                                              <Pencil className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setDeleteTargetId(h.id)}
+                                              className="text-red-500 hover:text-red-700 cursor-pointer p-1"
+                                              aria-label="Delete heat"
+                                            >
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </span>
+                                        )}
+                                      </td>
+                                    )}
+                                  </tr>
+                                );
+                              })}
+                            </Fragment>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr className="bg-slate-100/90 text-slate-900 border-t border-slate-300 font-bold whitespace-nowrap">
+                            {showAllColumns && (
+                              <td className="py-2.5 px-3 font-mono">{dayGroup.date}</td>
+                            )}
+                            <td className="py-2.5 px-3 sm:px-4">
+                              {dayGroup.agg.count} {t(lang, 'Day Total', 'দিনের মোট')}
                             </td>
-                          )}
-                          <td className="py-2 px-2 text-right font-mono tabular-nums">
-                            {dayGroup.agg.hotPctVsField.toFixed(1)}%
-                          </td>
-                          {showAllColumns && (
-                            <>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.hotPctVsTotal.toFixed(2)}%
+                            <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2.5 px-2.5 text-slate-600 font-mono font-medium`}>
+                              {dayGroup.shiftGroups.length} {t(lang, 'shifts', 'শিফট')}
+                            </td>
+                            {showAllColumns && (
+                              <>
+                                <td className="py-2.5 px-2.5" />
+                                <td className="py-2.5 px-2.5" />
+                                <td className="py-2.5 px-2.5" />
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.totalDurationMin}
+                                </td>
+                              </>
+                            )}
+                            <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums`}>
+                              {dayGroup.agg.totalDurationHrs.toFixed(2)}
+                            </td>
+                            <td className={`${showAllColumns ? '' : 'hidden md:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums`}>
+                              {dayGroup.agg.totalFieldPcs}
+                            </td>
+                            <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums`}>
+                              {dayGroup.agg.totalHotPcs}
+                            </td>
+                            {showAllColumns && (
+                              <>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.totalPcs}
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.totalWeightKg.toLocaleString(undefined, {
+                                    maximumFractionDigits: 0,
+                                  })}
+                                </td>
+                              </>
+                            )}
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                              {dayGroup.agg.totalMt.toFixed(2)}
+                            </td>
+                            {showAllColumns && (
+                              <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                {dayGroup.agg.avgWeightPerPcKg.toFixed(2)}
                               </td>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {Math.round(dayGroup.agg.totalHotWeightKg).toLocaleString()}
-                              </td>
-                            </>
-                          )}
-                          <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2 px-2.5 text-right font-mono tabular-nums`}>
-                            {dayGroup.agg.avgRateMtPerHr.toFixed(2)}
-                          </td>
-                          {showAllColumns && (
-                            <>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.avgRateKgPerMin.toFixed(2)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.totalLossKg.toFixed(2)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.totalLossMt.toFixed(3)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.totalNetKg.toLocaleString(undefined, {
-                                  minimumFractionDigits: 2,
-                                  maximumFractionDigits: 2,
-                                })}
-                              </td>
-                            </>
-                          )}
-                          <td className="py-2 px-2 text-right font-mono tabular-nums text-emerald-300">
-                            {dayGroup.agg.totalNetMt.toFixed(2)}
-                          </td>
-                          {showAllColumns && (
-                            <>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.avgElecKwhPerMt.toFixed(2)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right font-mono tabular-nums">
-                                {dayGroup.agg.avgChemGPerKg.toFixed(2)}
-                              </td>
-                            </>
-                          )}
-                          {canEdit && <td className="py-2 px-2 sm:px-3 no-print" />}
-                        </tr>
-                      </tfoot>
-                    </table>
+                            )}
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-amber-800">
+                              {dayGroup.agg.hotPctVsField.toFixed(1)}%
+                            </td>
+                            {showAllColumns && (
+                              <>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.hotPctVsTotal.toFixed(2)}%
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {Math.round(dayGroup.agg.totalHotWeightKg).toLocaleString()}
+                                </td>
+                              </>
+                            )}
+                            <td className={`${showAllColumns ? '' : 'hidden sm:table-cell '}py-2.5 px-2.5 text-right font-mono tabular-nums`}>
+                              {dayGroup.agg.avgRateMtPerHr.toFixed(2)}
+                            </td>
+                            {showAllColumns && (
+                              <>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.avgRateKgPerMin.toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.totalLossKg.toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.totalLossMt.toFixed(3)}
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.totalNetKg.toLocaleString(undefined, {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}
+                                </td>
+                              </>
+                            )}
+                            <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-emerald-700">
+                              {dayGroup.agg.totalNetMt.toFixed(2)}
+                            </td>
+                            {showAllColumns && (
+                              <>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.avgElecKwhPerMt.toFixed(2)}
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums">
+                                  {dayGroup.agg.avgChemGPerKg.toFixed(2)}
+                                </td>
+                              </>
+                            )}
+                            {canEdit && <td className="py-2.5 px-3 sm:px-4 no-print" />}
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
                   </div>
-                </div>
-              )}
-            </section>
-          );
-        })}
+                )}
+              </div>
+            );
+          })}
 
-        {dayGroups.length === 0 && (
-          <div className="py-10 px-4 text-center space-y-3">
-            <div className="text-xs text-slate-500">
-              {dateFilter !== 'all'
-                ? t(
-                    lang,
-                    `No furnace heat records found for ${dateFilter}.`,
-                    `${dateFilter} তারিখে কোনো ফার্নেস হিট পাওয়া যায়নি।`,
-                  )
-                : t(lang, 'No furnace heat records match this filter.', 'কোনো ফার্নেস হিট পাওয়া যায়নি।')}
+          {dayGroups.length === 0 && (
+            <div className="py-12 px-4 text-center space-y-3">
+              <div className="text-sm font-medium text-slate-700">
+                {dateFilter !== 'all'
+                  ? t(
+                      lang,
+                      `No furnace heats recorded on ${dateFilter}.`,
+                      `${dateFilter} তারিখে কোনো ফার্নেস হিট পাওয়া যায়নি।`,
+                    )
+                  : t(
+                      lang,
+                      'No furnace heat records match this filter.',
+                      'এই ফিল্টারে কোনো ফার্নেস হিট পাওয়া যায়নি।',
+                    )}
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 no-print">
+                {(dateFilter !== 'all' || shiftFilter !== 'all' || searchQuery.trim() !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateFilter('all');
+                      setShiftFilter('all');
+                      setSearchQuery('');
+                    }}
+                    className="px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    {t(lang, 'Reset Filters', 'সব ফিল্টার মুছুন')}
+                  </button>
+                )}
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => openNewHeat(dateFilter !== 'all' ? dateFilter : undefined)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-slate-900 text-white rounded-lg hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-amber-400" />
+                    <span>
+                      {dateFilter !== 'all'
+                        ? t(lang, `Log Heat for ${dateFilter}`, `${dateFilter}-এ হিট যোগ করুন`)
+                        : t(lang, 'Log First Furnace Heat', 'প্রথম হিট যোগ করুন')}
+                    </span>
+                  </button>
+                )}
+              </div>
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-2 no-print">
-              {(dateFilter !== 'all' || shiftFilter !== 'all' || searchQuery.trim() !== '') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDateFilter('all');
-                    setShiftFilter('all');
-                    setSearchQuery('');
-                  }}
-                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  {t(lang, 'Show All Dates', 'সব তারিখ দেখুন')}
-                </button>
-              )}
-              {canEdit && dateFilter !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => openNewHeat(dateFilter)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-slate-900 text-white rounded-md hover:bg-slate-800 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{t(lang, `Add Heat for ${dateFilter}`, `${dateFilter}-এ হিট যোগ করুন`)}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+          )}
 
-        {dayGroups.length > 1 && (
-          <div className="px-3 sm:px-5 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs font-semibold tabular-nums">
-            <span>
-              {t(lang, `All Days (${dayGroups.length})`, `সব দিন (${dayGroups.length})`)} · {agg.count}{' '}
-              {t(lang, 'heats', 'হিট')}
-            </span>
-            <div className="flex flex-wrap items-center gap-4 font-mono">
-              <span>{agg.totalMt.toFixed(2)} MT</span>
-              <span className="text-amber-300">{t(lang, 'Hot', 'হট')} {agg.hotPctVsField.toFixed(1)}%</span>
-              <span className="text-emerald-300">{t(lang, 'Net', 'নিট')} {agg.totalNetMt.toFixed(2)} MT</span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Key Findings & Boss Verification */}
-      {latestHeat && (() => {
-        const lm = calculateSteelHeat(latestHeat);
-        const peakHeat = filteredHeats.reduce((best, curr) =>
-          calculateSteelHeat(curr).hotPctVsField > calculateSteelHeat(best).hotPctVsField
-            ? curr
-            : best,
-        );
-        const peakM = calculateSteelHeat(peakHeat);
-        return (
-          <details className="group">
-            <summary className="px-3 sm:px-5 py-2.5 text-xs font-semibold text-slate-700 cursor-pointer list-none select-none flex items-center justify-between hover:bg-slate-50">
+          {dayGroups.length > 1 && (
+            <div className="px-4 sm:px-6 py-3 bg-slate-100/90 text-slate-900 flex flex-wrap items-center justify-between gap-2 text-xs font-bold tabular-nums">
               <span>
-                {t(
-                  lang,
-                  'Key Findings & Verification Notes',
-                  'মূল পর্যবেক্ষণ ও হিসাব যাচাই',
-                )}
+                {t(lang, `All Recorded Days (${dayGroups.length})`, `সব দিন (${dayGroups.length})`)} ·{' '}
+                {agg.count} {t(lang, 'heats', 'হিট')}
               </span>
-              <span className="text-xs font-normal text-slate-400 group-open:hidden">
-                {t(lang, 'Show notes', 'নোট দেখুন')}
+              <div className="flex flex-wrap items-center gap-4 font-mono">
+                <span>
+                  {t(lang, 'Gross', 'মোট')}: {agg.totalMt.toFixed(2)} MT
+                </span>
+                <span className="text-amber-800">
+                  {t(lang, 'Hot', 'হট')}: {agg.hotPctVsField.toFixed(1)}%
+                </span>
+                <span className="text-emerald-700">
+                  {t(lang, 'Net', 'নিট')}: {agg.totalNetMt.toFixed(2)} MT
+                </span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Always-readable Verification Note Strip */}
+        {latestHeat && (() => {
+          const lm = calculateSteelHeat(latestHeat);
+          return (
+            <div className="px-4 sm:px-6 py-3 bg-slate-50/60 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+              <span>
+                <strong className="text-slate-900">
+                  {t(lang, `Latest Heat #${latestHeat.heatNumber}`, `সর্বশেষ হিট #${latestHeat.heatNumber}`)}
+                </strong>{' '}
+                ({latestHeat.heatDate}): {formatTonKg(latestHeat.totalWeightKg, lang)} ·{' '}
+                {lm.avgWeightPerPcKg.toFixed(2)} kg/pc · {lm.rateMtPerHr.toFixed(2)} MT/hr
               </span>
-            </summary>
-            <ul className="px-5 pb-5 pt-2 border-t border-slate-100 space-y-2 text-xs text-slate-700 leading-relaxed list-disc pl-9">
-              <li className="tabular-nums">
-                {t(
-                  lang,
-                  `Heat #${latestHeat.heatNumber} Weight Check: Total production ${latestHeat.totalWeightKg.toLocaleString()} kg = ${formatTonKg(
-                    latestHeat.totalWeightKg,
-                    'en',
-                  )} (${lm.totalMt.toFixed(3)} MT), avg ${lm.avgWeightPerPcKg.toFixed(
-                    2,
-                  )} kg/pc across ${latestHeat.fieldPcs} field pcs.`,
-                  `হিট #${latestHeat.heatNumber} ওজন যাচাই: মোট উৎপাদন ${latestHeat.totalWeightKg.toLocaleString()} কেজি = ${formatTonKg(
-                    latestHeat.totalWeightKg,
-                    'bn',
-                  )} (${lm.totalMt.toFixed(3)} MT), মাঠে ${latestHeat.fieldPcs} পিস বিলেটের গড় ওজন ${lm.avgWeightPerPcKg.toFixed(
-                    2,
-                  )} কেজি/পিস।`,
-                )}
-              </li>
-              <li className="tabular-nums">
-                {t(
-                  lang,
-                  `Hot Charging % Comparison: Heat #${latestHeat.heatNumber} has ${latestHeat.hotChargingPcs} hot charging pcs — ${lm.hotPctVsField.toFixed(
-                    2,
-                  )}% vs ${latestHeat.fieldPcs} field pcs and ${lm.hotPctVsTotal.toFixed(
-                    2,
-                  )}% vs ${lm.totalPcs} total pcs (${Math.round(lm.hotWeightKg).toLocaleString()} kg). Highest: Heat #${peakHeat.heatNumber} at ${peakM.hotPctVsField.toFixed(2)}% vs field.`,
-                  `হট চার্জিং % তুলনা: হিট #${latestHeat.heatNumber}-এ ${latestHeat.hotChargingPcs} পিস হট চার্জিং — মাঠের ${latestHeat.fieldPcs} পিসের তুলনায় ${lm.hotPctVsField.toFixed(
-                    2,
-                  )}% এবং মোট ${lm.totalPcs} পিসের তুলনায় ${lm.hotPctVsTotal.toFixed(
-                    2,
-                  )}% (হট চার্জিং ওজন ${Math.round(lm.hotWeightKg).toLocaleString()} কেজি)। হিট #${peakHeat.heatNumber}-এ সর্বোচ্চ ${peakM.hotPctVsField.toFixed(2)}% (বনাম মাঠ)।`,
-                )}
-              </li>
-              <li className="tabular-nums">
-                {t(
-                  lang,
-                  `Production Rate: Heat #${latestHeat.heatNumber} ran ${latestHeat.durationMin} min (${lm.durationHrs.toFixed(
-                    2,
-                  )} hrs) at ${lm.rateMtPerHr.toFixed(2)} MT/hr (${lm.rateKgPerMin.toFixed(
-                    2,
-                  )} kg/min). Overall average rate: ${agg.avgRateMtPerHr.toFixed(2)} MT/hr (${agg.avgRateKgPerMin.toFixed(2)} kg/min).`,
-                  `সময়ভিত্তিক উৎপাদন হার: হিট #${latestHeat.heatNumber}-এ ${latestHeat.durationMin} মিনিটে (${lm.durationHrs.toFixed(
-                    2,
-                  )} ঘণ্টা) উৎপাদন হার ${lm.rateMtPerHr.toFixed(2)} টন/ঘণ্টা (${lm.rateKgPerMin.toFixed(
-                    2,
-                  )} কেজি/মিনিট)। সব হিটের গড় হার ${agg.avgRateMtPerHr.toFixed(2)} টন/ঘণ্টা।`,
-                )}
-              </li>
-              <li className="tabular-nums">
-                {t(
-                  lang,
-                  `${latestHeat.burningLossPct.toFixed(1)}% Burning Loss: Heat #${latestHeat.heatNumber} loss ${lm.burningLossKg.toFixed(
-                    2,
-                  )} kg (${lm.burningLossMt.toFixed(3)} MT), net weight ${lm.netWeightKg.toLocaleString(
-                    undefined,
-                    { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-                  )} kg (${lm.netWeightMt.toFixed(3)} MT). Total loss across ${agg.count} heats: ${agg.totalLossKg.toFixed(
-                    2,
-                  )} kg (${agg.totalLossMt.toFixed(3)} MT).`,
-                  `${latestHeat.burningLossPct.toFixed(1)}% বার্নিং লস হিসাব: হিট #${latestHeat.heatNumber}-এ লস ${lm.burningLossKg.toFixed(
-                    2,
-                  )} কেজি (${lm.burningLossMt.toFixed(3)} MT) বাদে নিট ওজন ${lm.netWeightKg.toLocaleString(
-                    undefined,
-                    { minimumFractionDigits: 2, maximumFractionDigits: 2 },
-                  )} কেজি (${lm.netWeightMt.toFixed(3)} MT)। ${agg.count} হিটে মোট লস ${agg.totalLossKg.toFixed(
-                    2,
-                  )} কেজি (${agg.totalLossMt.toFixed(3)} MT)।`,
-                )}
-              </li>
-              </ul>
-            </details>
+              <span className="font-mono text-slate-700">
+                {t(lang, 'Burning Loss', 'বার্নিং লস')}: {lm.burningLossKg.toFixed(1)} kg ·{' '}
+                {t(lang, 'Net', 'নিট')}: {lm.netWeightMt.toFixed(3)} MT
+              </span>
+            </div>
           );
         })()}
+      </section>
 
-      {/* Add / Edit Heat Modal — Complete 22-Field Furnace Form */}
+      <ReportCommentsSection
+        lang={lang}
+        storageKey={`steel_${dateFilter}_${shiftFilter}`}
+        preparedBy={preparedBy}
+        reportTitle={t(
+          lang,
+          'Steel Mill (15T Furnace) Report',
+          'স্টিল মিল (১৫ টন ফার্নেস) রিপোর্ট',
+        )}
+      />
+
+      {/* Add / Edit Heat Modal — Organized 3-Section Furnace Entry Form */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-2 sm:p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-2 sm:p-4 no-print">
           <div className="bg-white rounded-xl border border-slate-200 w-full max-w-3xl max-h-[92vh] overflow-y-auto shadow-xl">
-            <div className="px-4 sm:px-6 py-3 border-b border-slate-200 bg-slate-900 text-white flex items-center justify-between gap-4 sticky top-0 z-10">
+            <div className="px-5 sm:px-6 py-3.5 border-b border-slate-200 bg-slate-950 text-white flex items-center justify-between gap-4 sticky top-0 z-10">
               <div className="min-w-0">
                 <h2 className="text-sm sm:text-base font-bold truncate">
                   {form.id === null
-                    ? t(lang, 'New Furnace Heat Entry (22 Fields)', '১. নতুন হিট ডেটা এন্ট্রি ফর্ম')
+                    ? t(lang, 'Log New Furnace Heat (15T)', 'নতুন ফার্নেস হিট যোগ করুন (১৫ টন)')
                     : t(lang, `Edit Heat #${form.heatNumber}`, `হিট #${form.heatNumber} এডিট`)}
                 </h2>
-                <p className="text-[11px] text-slate-300 truncate">
+                <p className="text-xs text-slate-300 truncate">
                   {t(
                     lang,
-                    'Day, duration, avg billet weight, kWh/MT & chem g/kg auto-calculate live.',
-                    'বার, মোট সময়, গড় বিলেট ওজন, ইউনিট/টন ও কেমিক্যাল গ্রাম/কেজি অটো হিসাব হয়।',
+                    'Bangla day, melt duration, avg billet kg, kWh/MT & net weight calculate automatically.',
+                    'বার, সময়কাল, গড় বিলেট ওজন, বিদ্যুৎ kWh/MT ও নিট ওজন স্বয়ংক্রিয়ভাবে হিসাব হবে।',
                   )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="text-slate-300 hover:text-white cursor-pointer shrink-0"
+                className="text-slate-300 hover:text-white cursor-pointer shrink-0 p-1"
                 aria-label="Close modal"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSave} className="p-4 sm:p-5 space-y-4">
-              {/* Two-column layout matching furnace sheet entry order */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Date', 'তারিখ')}
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={form.heatDate}
-                    onChange={(e) => handleDateChange(e.target.value)}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Field (pcs)', 'মাঠে (পিস)')}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={form.fieldPcs}
-                    onChange={(e) => setForm({ ...form, fieldPcs: Number(e.target.value) || 0 })}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-sky-50/40"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Day', 'বার')}
-                  </label>
-                  <select
-                    value={form.dayBn}
-                    onChange={(e) => setForm({ ...form, dayBn: e.target.value })}
-                    className="col-span-7 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                  >
-                    {BANGLA_DAYS.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Production (kg)', 'উৎপাদন (কেজি)')}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    step="0.01"
-                    value={form.totalWeightKg}
-                    onChange={(e) =>
-                      setForm({ ...form, totalWeightKg: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-sky-50/40"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Shift', 'শিফট')}
-                  </label>
-                  {customShiftMode ? (
-                    <div className="col-span-7 flex items-center gap-1">
-                      <input
-                        type="text"
-                        required
-                        maxLength={40}
-                        placeholder={t(lang, 'e.g. Shift C', 'যেমন: শিফট সি')}
-                        value={form.shiftName}
-                        onChange={(e) => setForm({ ...form, shiftName: e.target.value })}
-                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomShiftMode(false);
-                          setForm({ ...form, shiftName: 'Day Shift' });
-                        }}
-                        className="px-2 py-1.5 text-[11px] border border-slate-300 rounded-md bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
-                        title={t(lang, 'Choose preset', 'তালিকা থেকে নিন')}
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
+            <form onSubmit={handleSave} className="p-4 sm:p-6 space-y-5">
+              {/* Group 1: Schedule & Identity */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold text-slate-900 pb-1.5 border-b border-slate-200">
+                  {t(lang, '1. Schedule, Shift & Timing', '১. তারিখ, শিফট ও সময়')}
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Heat Date', 'তারিখ')}
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={form.heatDate}
+                      onChange={(e) => handleDateChange(e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Day (Bangla)', 'বার')}
+                    </label>
                     <select
-                      value={form.shiftName}
-                      onChange={(e) => {
-                        if (e.target.value === '__custom__') {
-                          setCustomShiftMode(true);
-                          setForm({ ...form, shiftName: '' });
-                        } else {
-                          setForm({ ...form, shiftName: e.target.value as ShiftName });
-                        }
-                      }}
-                      className="col-span-7 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                      value={form.dayBn}
+                      onChange={(e) => setForm({ ...form, dayBn: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
                     >
-                      {STANDARD_SHIFTS.map((s) => (
-                        <option key={s} value={s}>
-                          {getShiftLabel(s, lang)}
+                      {BANGLA_DAYS.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
                         </option>
                       ))}
-                      <option value="__custom__">
-                        {t(lang, 'Other / Custom...', 'অন্যান্য শিফট...')}
-                      </option>
                     </select>
-                  )}
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Units (kWh)', 'ইউনিট (মোট)')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={form.electricityUnitsTotal}
-                    onChange={(e) =>
-                      setForm({ ...form, electricityUnitsTotal: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-sky-50/40"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Heat #', 'হিট নং')}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="13"
-                    value={form.heatNumber}
-                    onChange={(e) => setForm({ ...form, heatNumber: e.target.value })}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Chemical (kg)', 'কেমিক্যাল (কেজি)')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={form.chemicalKgTotal}
-                    onChange={(e) =>
-                      setForm({ ...form, chemicalKgTotal: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-sky-50/40"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Patching Life', 'প্যাচিং লাইফ')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={form.patchingLife}
-                    onChange={(e) =>
-                      setForm({ ...form, patchingLife: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Mal Loss (kg)', 'মাল লস')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={form.malLossKg}
-                    onChange={(e) => setForm({ ...form, malLossKg: Number(e.target.value) || 0 })}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Heat Start', 'হিট শুরু')}
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={toPickerHHMM(form.startTime, '06:00')}
-                    onChange={(e) => handleTimeChange('startTime', e.target.value)}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Ladle Return', 'লেডেল ফেরত')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    value={form.ladleReturnKg}
-                    onChange={(e) =>
-                      setForm({ ...form, ladleReturnKg: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Heat End', 'হিট শেষ')}
-                  </label>
-                  <input
-                    type="time"
-                    required
-                    value={toPickerHHMM(form.endTime, '08:20')}
-                    onChange={(e) => handleTimeChange('endTime', e.target.value)}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Load (KW)', 'লোড (KW)')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="1"
-                    value={form.loadKw}
-                    onChange={(e) => setForm({ ...form, loadKw: Number(e.target.value) || 0 })}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Billet (ft)', 'বিলেট (ফুট)')}
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.5"
-                    value={form.billetFt}
-                    onChange={(e) => setForm({ ...form, billetFt: Number(e.target.value) || 0 })}
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Remarks', 'মন্তব্য')}
-                  </label>
-                  <input
-                    type="text"
-                    value={form.notes}
-                    onChange={(e) => setForm({ ...form, notes: e.target.value })}
-                    placeholder={t(lang, 'e.g. 01 no casting', 'যেমন: ০১নং কাস্টিং')}
-                    className="col-span-7 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Hot Charging', 'হট চার্জিং (পিস)')}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={0}
-                    value={form.hotChargingPcs}
-                    onChange={(e) =>
-                      setForm({ ...form, hotChargingPcs: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Supervisor', 'সুপারভাইজার')}
-                  </label>
-                  <input
-                    type="text"
-                    value={form.supervisor}
-                    onChange={(e) => setForm({ ...form, supervisor: e.target.value })}
-                    placeholder={t(lang, 'Supervisor name', 'সুপারভাইজারের নাম')}
-                    className="col-span-7 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Burning Loss %', 'বার্নিং লস (%)')}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min={0}
-                    value={form.burningLossPct}
-                    onChange={(e) =>
-                      setForm({ ...form, burningLossPct: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-white"
-                  />
-                </div>
-                <div className="grid grid-cols-12 items-center gap-2">
-                  <label className="col-span-5 text-xs font-medium text-slate-700">
-                    {t(lang, 'Duration (min)', 'সময় (মিনিট)')}
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    value={form.durationMin}
-                    onChange={(e) =>
-                      setForm({ ...form, durationMin: Number(e.target.value) || 0 })
-                    }
-                    className="col-span-7 px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-md bg-slate-50"
-                  />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Shift', 'শিফট')}
+                    </label>
+                    {customShiftMode ? (
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          required
+                          maxLength={40}
+                          placeholder={t(lang, 'e.g. Shift C', 'যেমন: শিফট সি')}
+                          value={form.shiftName}
+                          onChange={(e) => setForm({ ...form, shiftName: e.target.value })}
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomShiftMode(false);
+                            setForm({ ...form, shiftName: 'Day Shift' });
+                          }}
+                          className="p-1.5 border border-slate-300 rounded-lg bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <select
+                        value={form.shiftName}
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            setCustomShiftMode(true);
+                            setForm({ ...form, shiftName: '' });
+                          } else {
+                            setForm({ ...form, shiftName: e.target.value as ShiftName });
+                          }
+                        }}
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                      >
+                        {STANDARD_SHIFTS.map((s) => (
+                          <option key={s} value={s}>
+                            {getShiftLabel(s, lang)}
+                          </option>
+                        ))}
+                        <option value="__custom__">
+                          {t(lang, 'Other / Custom...', 'অন্যান্য শিফট...')}
+                        </option>
+                      </select>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Heat Number #', 'হিট নম্বর #')}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="13"
+                      value={form.heatNumber}
+                      onChange={(e) => setForm({ ...form, heatNumber: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Start Time', 'শুরুর সময়')}
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      value={toPickerHHMM(form.startTime, '06:00')}
+                      onChange={(e) => handleTimeChange('startTime', e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'End Time', 'শেষের সময়')}
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      value={toPickerHHMM(form.endTime, '08:20')}
+                      onChange={(e) => handleTimeChange('endTime', e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Auto-Calculated Preview (Read-Only) */}
+              {/* Group 2: Production & Billet Details */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold text-amber-900 pb-1.5 border-b border-slate-200">
+                  {t(lang, '2. Production Weight & Billets', '২. উৎপাদন ওজন ও বিলেট')}
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Production (kg)', 'মোট উৎপাদন (কেজি)')}
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      step="0.01"
+                      value={form.totalWeightKg}
+                      onChange={(e) =>
+                        setForm({ ...form, totalWeightKg: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-sky-50/40"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Field Billets (pcs)', 'মাঠে বিলেট (পিস)')}
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={form.fieldPcs}
+                      onChange={(e) => setForm({ ...form, fieldPcs: Number(e.target.value) || 0 })}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-sky-50/40"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Hot Charged (pcs)', 'হট চার্জিং (পিস)')}
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={0}
+                      value={form.hotChargingPcs}
+                      onChange={(e) =>
+                        setForm({ ...form, hotChargingPcs: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Billet Size (ft)', 'বিলেট (ফুট)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={form.billetFt}
+                      onChange={(e) => setForm({ ...form, billetFt: Number(e.target.value) || 0 })}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Group 3: Energy, Chemicals, Losses & Remarks */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold text-sky-900 pb-1.5 border-b border-slate-200">
+                  {t(lang, '3. Power, Chemicals, Losses & Notes', '৩. বিদ্যুৎ, কেমিক্যাল, লস ও নোট')}
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Units (kWh)', 'বিদ্যুৎ ইউনিট (kWh)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={form.electricityUnitsTotal}
+                      onChange={(e) =>
+                        setForm({ ...form, electricityUnitsTotal: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-sky-50/40"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Chemical (kg)', 'কেমিক্যাল (কেজি)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={form.chemicalKgTotal}
+                      onChange={(e) =>
+                        setForm({ ...form, chemicalKgTotal: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-sky-50/40"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Load (kW)', 'লোড (kW)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      value={form.loadKw}
+                      onChange={(e) => setForm({ ...form, loadKw: Number(e.target.value) || 0 })}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Patching Life', 'প্যাচিং লাইফ')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={form.patchingLife}
+                      onChange={(e) =>
+                        setForm({ ...form, patchingLife: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Burning Loss (%)', 'বার্নিং লস (%)')}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={0}
+                      value={form.burningLossPct}
+                      onChange={(e) =>
+                        setForm({ ...form, burningLossPct: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Mal Loss (kg)', 'মাল লস (কেজি)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={form.malLossKg}
+                      onChange={(e) => setForm({ ...form, malLossKg: Number(e.target.value) || 0 })}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Ladle Return (kg)', 'লেডেল ফেরত (কেজি)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={form.ladleReturnKg}
+                      onChange={(e) =>
+                        setForm({ ...form, ladleReturnKg: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Duration (min)', 'সময় (মিনিট)')}
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      value={form.durationMin}
+                      onChange={(e) =>
+                        setForm({ ...form, durationMin: Number(e.target.value) || 0 })
+                      }
+                      className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-slate-50"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Supervisor', 'সুপারভাইজার')}
+                    </label>
+                    <input
+                      type="text"
+                      value={form.supervisor}
+                      onChange={(e) => setForm({ ...form, supervisor: e.target.value })}
+                      placeholder={t(lang, 'Supervisor name', 'সুপারভাইজারের নাম')}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      {t(lang, 'Remarks / Notes', 'মন্তব্য')}
+                    </label>
+                    <input
+                      type="text"
+                      value={form.notes}
+                      onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                      placeholder={t(lang, 'e.g. 01 no casting', 'যেমন: ০১নং কাস্টিং')}
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Auto-Calculated Live Preview */}
               <div className="rounded-lg border border-slate-200 overflow-hidden">
-                <div className="px-3 py-1.5 bg-slate-100 text-[11px] font-bold text-slate-800 border-b border-slate-200">
+                <div className="px-3.5 py-2 bg-slate-100 text-xs font-bold text-slate-800 border-b border-slate-200">
                   {t(
                     lang,
-                    'Auto-Calculated Preview (Read-Only)',
-                    'অটো-ক্যালকুলেটেড প্রিভিউ (রিড-অনলি)',
+                    'Live Auto-Calculated Summary (Read-Only)',
+                    'লাইভ অটো-হিসাব প্রিভিউ (রিড-অনলি)',
                   )}
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-slate-200 text-xs tabular-nums">
@@ -2040,7 +2366,7 @@ export function SteelMillsView({
                   </div>
                   <div className="bg-white px-3 py-2 text-center">
                     <div className="text-[11px] text-slate-500">
-                      {t(lang, 'Avg Unit (kWh/MT)', 'এভারেজ ইউনিট (টন)')}
+                      {t(lang, 'Power (kWh/MT)', 'বিদ্যুৎ (kWh/MT)')}
                     </div>
                     <div className="font-mono text-sm font-bold text-sky-700 mt-0.5">
                       {previewMetrics.effectiveKwhPerMt.toFixed(2)}
@@ -2048,32 +2374,32 @@ export function SteelMillsView({
                   </div>
                   <div className="bg-white px-3 py-2 text-center">
                     <div className="text-[11px] text-slate-500">
-                      {t(lang, 'Avg Chem (g/kg)', 'কেমিক্যাল (গ্রাম/কেজি)')}
+                      {t(lang, 'Chem (g/kg)', 'কেমিক্যাল (গ্রাম/কেজি)')}
                     </div>
                     <div className="font-mono text-sm font-bold text-amber-800 mt-0.5">
                       {previewMetrics.effectiveChemGPerKg.toFixed(2)}
                     </div>
                   </div>
                   <div className="bg-slate-50/70 px-3 py-1.5 text-center">
-                    <div className="text-[10px] text-slate-500">{t(lang, 'Hot % (Field)', 'হট % (মাঠ)')}</div>
+                    <div className="text-[11px] text-slate-500">{t(lang, 'Hot % (Field)', 'হট % (মাঠ)')}</div>
                     <div className="font-mono text-xs font-semibold text-orange-700">
                       {previewMetrics.hotPctVsField.toFixed(2)}%
                     </div>
                   </div>
                   <div className="bg-slate-50/70 px-3 py-1.5 text-center">
-                    <div className="text-[10px] text-slate-500">{t(lang, 'Rate MT/hr', 'হার MT/hr')}</div>
+                    <div className="text-[11px] text-slate-500">{t(lang, 'Rate MT/hr', 'হার MT/hr')}</div>
                     <div className="font-mono text-xs font-semibold text-slate-900">
                       {previewMetrics.rateMtPerHr.toFixed(2)}
                     </div>
                   </div>
                   <div className="bg-slate-50/70 px-3 py-1.5 text-center">
-                    <div className="text-[10px] text-slate-500">{t(lang, 'Burn Loss (kg)', 'বার্নিং লস')}</div>
+                    <div className="text-[11px] text-slate-500">{t(lang, 'Burn Loss (kg)', 'বার্নিং লস')}</div>
                     <div className="font-mono text-xs font-semibold text-red-700">
                       {previewMetrics.burningLossKg.toFixed(2)}
                     </div>
                   </div>
                   <div className="bg-slate-50/70 px-3 py-1.5 text-center">
-                    <div className="text-[10px] text-slate-500">{t(lang, 'Net Output', 'নিট আউটপুট')}</div>
+                    <div className="text-[11px] text-slate-500">{t(lang, 'Net Output', 'নিট আউটপুট')}</div>
                     <div className="font-mono text-xs font-semibold text-emerald-700">
                       {previewMetrics.netWeightMt.toFixed(3)} MT
                     </div>
@@ -2085,14 +2411,14 @@ export function SteelMillsView({
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                  className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
                 >
                   {t(lang, 'Cancel', 'বাতিল')}
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-5 py-2 text-xs font-semibold text-white bg-orange-700 hover:bg-orange-800 disabled:opacity-60 rounded-md cursor-pointer"
+                  className="px-5 py-2 text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 rounded-lg cursor-pointer"
                 >
                   {saving
                     ? t(lang, 'Saving...', 'সংরক্ষণ হচ্ছে...')
@@ -2104,20 +2430,5 @@ export function SteelMillsView({
         </div>
       )}
     </div>
-  );
-}
-
-function FragmentRows({
-  shiftHeader,
-  rows,
-}: {
-  shiftHeader: ReactNode;
-  rows: ReactNode;
-}) {
-  return (
-    <>
-      {shiftHeader}
-      {rows}
-    </>
   );
 }

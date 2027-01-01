@@ -1,8 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  ArrowLeft,
+  BarChart3,
   ChevronLeft,
   ChevronRight,
   Download,
+  HelpCircle,
   Pencil,
   Plus,
   Printer,
@@ -44,6 +58,7 @@ import {
   importRollingShiftsDual,
   saveRollingShiftDual,
 } from '../lib/dualDb.ts';
+import { ReportCommentsSection, ReportPrintHeader, triggerReportPrint } from './ReportPrintLayout.tsx';
 
 interface RollingMillsViewProps {
   lang: PortalLang;
@@ -51,6 +66,7 @@ interface RollingMillsViewProps {
   canEdit: boolean;
   initialSelectedShiftId: number | null;
   onConsumedInitialShift?: () => void;
+  preparedBy?: string;
   onRefresh: () => Promise<void>;
 }
 
@@ -62,6 +78,67 @@ const FAULT_CATEGORIES: FaultCategory[] = [
   'Electrical',
   'Power Outage',
 ];
+
+interface RollingChartTooltipPayload {
+  name?: string;
+  value?: number;
+  color?: string;
+  dataKey?: string;
+  payload?: {
+    fullLabel?: string;
+    pcs?: number;
+    heatingType?: string;
+  };
+}
+
+function RollingChartTooltip({
+  active,
+  payload,
+  lang,
+  mode,
+}: {
+  active?: boolean;
+  payload?: readonly RollingChartTooltipPayload[];
+  lang: PortalLang;
+  mode: 'overview' | 'hourly';
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload;
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg shadow-sm px-3 py-2 text-xs text-slate-800 tabular-nums min-w-[165px]">
+      <div className="font-mono font-bold text-slate-900 pb-1 mb-1 border-b border-slate-100">
+        {row?.fullLabel || ''}
+      </div>
+      <div className="space-y-1">
+        {payload.map((item) => {
+          const val = Number(item.value ?? 0);
+          return (
+            <div key={String(item.dataKey)} className="flex items-center justify-between gap-4">
+              <span className="text-slate-600">{item.name}</span>
+              <span className="font-mono font-semibold text-slate-900">
+                {mode === 'hourly' ? `${val.toLocaleString()} pc` : `${val.toFixed(3)} MT`}
+              </span>
+            </div>
+          );
+        })}
+        {mode === 'overview' && typeof row?.pcs === 'number' && (
+          <div className="pt-1 mt-1 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{t(lang, 'Billets', 'বিলেট')}</span>
+            <span className="font-mono font-medium text-slate-700">
+              {row.pcs.toLocaleString()} pc
+            </span>
+          </div>
+        )}
+        {mode === 'hourly' && row?.heatingType && (
+          <div className="pt-1 mt-1 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+            <span>{t(lang, 'Charge type', 'চার্জের ধরন')}</span>
+            <span className="font-medium text-slate-700">{row.heatingType}</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function getLocalDateISO(): string {
   const now = new Date();
@@ -133,6 +210,7 @@ export function RollingMillsView({
   canEdit,
   initialSelectedShiftId,
   onConsumedInitialShift,
+  preparedBy,
   onRefresh,
 }: RollingMillsViewProps) {
   const [selectedId, setSelectedId] = useState<'all' | number | 'new'>(
@@ -146,6 +224,8 @@ export function RollingMillsView({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [dateFilter, setDateFilter] = useState<string>('all');
   const [showParams, setShowParams] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const [showChart, setShowChart] = useState(true);
   const [mobileTab, setMobileTab] = useState<'hourly' | 'summary' | 'weights' | 'faults'>('hourly');
 
   const [draft, setDraft] = useState(() => createEmptyShiftDraft());
@@ -165,6 +245,25 @@ export function RollingMillsView({
     () => visibleShifts.map((shift) => ({ shift, summary: calculateRollingShift(shift) })),
     [visibleShifts],
   );
+
+  const overviewChartData = useMemo(
+    () =>
+      [...visibleShiftRows]
+        .reverse()
+        .map(({ shift: s, summary: sum }) => ({
+          label: `${s.shiftDate.slice(5)} (${s.productSize.replace(/\s+/g, '')})`,
+          fullLabel: `${s.shiftDate} · ${s.productSize} (${s.startTime}–${s.endTime})`,
+          netMt: Number(sum.totalNetOutputMt.toFixed(3)),
+          inputMt: Number(sum.totalInputMt.toFixed(3)),
+          pcs: sum.totalPcs,
+        })),
+    [visibleShiftRows],
+  );
+
+  const allTotalBillets = allAgg.totalHotPcs + allAgg.totalReheatPcs;
+  const allHotSharePct = allTotalBillets > 0 ? (allAgg.totalHotPcs / allTotalBillets) * 100 : 0;
+  const allYieldPct =
+    allAgg.totalInputMt > 0 ? (allAgg.totalNetOutputMt / allAgg.totalInputMt) * 100 : 0;
 
   const activeVisibleIndex = useMemo(
     () => visibleShifts.findIndex((s) => s.id === selectedId),
@@ -209,7 +308,6 @@ export function RollingMillsView({
     [shifts, selectedId],
   );
 
-  // Sync draft when switching active shift in read mode
   useEffect(() => {
     if (selectedId === 'new') return;
     if (activeShiftRecord && !isEditing) {
@@ -218,6 +316,21 @@ export function RollingMillsView({
   }, [activeShiftRecord, selectedId, isEditing]);
 
   const liveSummary = useMemo(() => calculateRollingShift(draft), [draft]);
+  const liveYieldPct =
+    liveSummary.totalInputMt > 0
+      ? (liveSummary.totalNetOutputMt / liveSummary.totalInputMt) * 100
+      : 0;
+
+  const hourlyChartData = useMemo(
+    () =>
+      liveSummary.normalizedHourly.map((row) => ({
+        slot: row.timeSlot.split('-')[0]?.trim() || row.timeSlot,
+        fullLabel: row.timeSlot,
+        hourlyPcs: row.hourlyPcs,
+        heatingType: row.heatingType,
+      })),
+    [liveSummary.normalizedHourly],
+  );
 
   const startNewShift = () => {
     setError(null);
@@ -284,8 +397,6 @@ export function RollingMillsView({
       setConfirmDelete(false);
       setIsEditing(false);
       await onRefresh();
-      setConfirmDelete(false);
-      setIsEditing(false);
       setSelectedId('all');
       setNotice(t(lang, 'Shift deleted.', 'শিফটটি মুছে ফেলা হয়েছে।'));
     } catch (err) {
@@ -525,8 +636,63 @@ export function RollingMillsView({
     }
   };
 
+  const isSingleShiftPrint = Boolean(showEditor || activeShiftRecord);
+
   return (
-    <div className="bg-white sm:border sm:border-slate-200 sm:rounded-xl overflow-hidden divide-y divide-slate-200">
+    <div className="space-y-4">
+      <ReportPrintHeader
+        lang={lang}
+        reportTitle={
+          isSingleShiftPrint
+            ? t(
+                lang,
+                `Rolling Mill Shift Report (${draft.productSize})`,
+                `রোলিং মিল শিফট রিপোর্ট (${draft.productSize})`,
+              )
+            : t(
+                lang,
+                'Rolling Mill All-Shifts Production Report',
+                'রোলিং মিল সব শিফট প্রোডাকশন রিপোর্ট',
+              )
+        }
+        reportSubtitle={
+          isSingleShiftPrint
+            ? t(
+                lang,
+                'Hourly Counter Log, Billet Loss Calculation, Stoppages & Net Weight Reconciliation',
+                'ঘণ্টাভিত্তিক কাউন্টার, বিলেট লস হিসাব, স্টপেজ ও নিট উৎপাদন সমন্বয়',
+              )
+            : t(
+                lang,
+                'Shift-by-Shift 5-Foot Billet Input, Burning/Shear Losses & Net Finished Rod Output',
+                'শিফট অনুযায়ী বিলেট ইনপুট, বার্নিং/শিয়ার লস ও নিট ফিনিশড রড উৎপাদন',
+              )
+        }
+        scopeLabel={
+          isSingleShiftPrint
+            ? `${draft.shiftDate} · ${draft.startTime}–${draft.endTime}`
+            : dateFilter === 'all'
+              ? t(lang, 'All dates', 'সব তারিখ')
+              : dateFilter
+        }
+        preparedBy={preparedBy}
+        metaItems={
+          isSingleShiftPrint
+            ? [
+                { label: t(lang, 'Product Size', 'সাইজ'), value: draft.productSize },
+                { label: t(lang, 'Total Billets', 'মোট বিলেট'), value: `${liveSummary.totalPcs.toLocaleString()} pc` },
+                { label: t(lang, 'Input', 'ইনপুট'), value: `${liveSummary.totalInputMt.toFixed(4)} MT` },
+                { label: t(lang, 'Net Output', 'নিট উৎপাদন'), value: `${liveSummary.totalNetOutputMt.toFixed(4)} MT` },
+              ]
+            : [
+                { label: t(lang, 'Shifts', 'শিফট'), value: String(visibleShifts.length) },
+                { label: t(lang, 'Billets', 'বিলেট'), value: `${allAgg.totalBillets.toLocaleString()} pc` },
+                { label: t(lang, 'Input', 'ইনপুট'), value: `${allAgg.totalInputMt.toFixed(4)} MT` },
+                { label: t(lang, 'Net Output', 'নিট উৎপাদন'), value: `${allAgg.totalNetOutputMt.toFixed(4)} MT` },
+              ]
+        }
+      />
+
       <input
         ref={fileInputRef}
         type="file"
@@ -534,165 +700,357 @@ export function RollingMillsView({
         onChange={(e) => void handleImportCsv(e)}
         className="hidden"
       />
-      {/* Compact page header */}
-      <div className="px-3 sm:px-5 py-2.5 sm:py-3.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h1 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate">
-            {t(lang, 'Rolling Mill (8mm)', 'রোলিং মিল (৮ মিমি)')}
-          </h1>
-          <p className="text-[11px] text-slate-500 tabular-nums truncate">
-            {visibleShifts.length} {t(lang, 'shifts', 'শিফট')} ·{' '}
-            {activeShiftRecord
-              ? `${activeShiftRecord.productSize} · ${activeShiftRecord.shiftDate}`
-              : `${allAgg.totalBillets.toLocaleString()} pc · ${allAgg.totalNetOutputMt.toFixed(4)} MT (${
-                  dateFilter === 'all' ? t(lang, 'Total', 'মোট') : dateFilter
-                })`}
-          </p>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 no-print">
-          {!showEditor && selectedId === 'all' && visibleShifts.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => exportRollingSummaryCsv(visibleShifts)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
-                title="Summary CSV"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">CSV</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{t(lang, 'Print', 'প্রিন্ট')}</span>
-              </button>
-            </>
-          )}
-          {activeShiftRecord && !showEditor && (
-            <>
-              <button
-                type="button"
-                onClick={() => exportRollingShiftCsv(activeShiftRecord)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
-                title="CSV"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">CSV</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{t(lang, 'Print', 'প্রিন্ট')}</span>
-              </button>
-              {canEdit && (
+      {/* Section 1: Header, Guide, Shift Selector */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+        {/* Header Toolbar */}
+        <div className="px-4 sm:px-6 py-3.5 sm:py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              {(activeShiftRecord || showEditor) && (
                 <button
                   type="button"
                   onClick={() => {
+                    setIsEditing(false);
                     setConfirmDelete(false);
-                    setMobileTab('hourly');
-                    setDraft(toShiftDraft(activeShiftRecord));
-                    setIsEditing(true);
+                    setSelectedId('all');
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 cursor-pointer no-print"
                 >
-                  <span>{t(lang, 'Edit', 'এডিট')}</span>
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'All Shifts', 'সব শিফট')}</span>
                 </button>
               )}
-            </>
-          )}
-          {canEdit && !showEditor && (
-            <>
+              <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
+                {t(lang, 'Rolling Mill Operations (8mm)', 'রোলিং মিল অপারেশনস (৮ মিমি)')}
+              </h1>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500 tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              {selectedId === 'new' ? (
+                <span>{t(lang, 'Creating new shift entry', 'নতুন শিফট তৈরি করা হচ্ছে')}</span>
+              ) : activeShiftRecord ? (
+                <>
+                  <span className="font-semibold text-slate-700">
+                    {activeShiftRecord.shiftDate} · {activeShiftRecord.productSize}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {activeShiftRecord.startTime} – {activeShiftRecord.endTime}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{liveSummary.totalPcs.toLocaleString()} pc</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{liveSummary.totalNetOutputMt.toFixed(4)} MT</span>
+                </>
+              ) : (
+                <>
+                  <span>
+                    {dateFilter === 'all' ? t(lang, 'All dates', 'সব তারিখ') : dateFilter}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {visibleShifts.length} {t(lang, 'shifts', 'শিফট')}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{allAgg.totalBillets.toLocaleString()} pc</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{allAgg.totalNetOutputMt.toFixed(4)} MT {t(lang, 'net', 'নিট')}</span>
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 no-print">
+            <button
+              type="button"
+              onClick={() => setShowGuide((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                showGuide
+                  ? 'bg-sky-50 border-sky-300 text-sky-900'
+                  : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+              }`}
+              title={t(lang, 'How Rolling Mill calculations work', 'হিসাব ও নির্দেশিকা দেখুন')}
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{t(lang, 'Guide', 'নির্দেশিকা')}</span>
+            </button>
+
+            {shifts.length > 0 && !showEditor && (
               <button
                 type="button"
-                disabled={importing}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                title={t(lang, 'Import CSV', 'ইম্পোর্ট')}
+                onClick={() => setShowChart((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                  showChart
+                    ? 'bg-slate-100 border-slate-300 text-slate-900'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                }`}
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">
-                  {importing ? t(lang, 'Importing...', 'ইম্পোর্ট...') : t(lang, 'Import', 'ইম্পোর্ট')}
-                </span>
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{t(lang, 'Chart', 'চার্ট')}</span>
               </button>
-              <button
-                type="button"
-                onClick={startNewShift}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t(lang, 'New', 'নতুন')}</span>
-              </button>
-            </>
-          )}
-          {showEditor && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsEditing(false);
-                  if (selectedId === 'new') {
-                    setSelectedId('all');
+            )}
+
+            {!showEditor && selectedId === 'all' && visibleShifts.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => exportRollingSummaryCsv(visibleShifts)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                  title="Export Summary CSV"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerReportPrint({
+                      lang,
+                      title: t(
+                        lang,
+                        'Rolling Mill Summary Report',
+                        'রোলিং মিল সারাংশ রিপোর্ট',
+                      ),
+                    })
                   }
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>{t(lang, 'Cancel', 'বাতিল')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                disabled={saving}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-md text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 cursor-pointer whitespace-nowrap"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>
-                  {saving ? t(lang, 'Saving...', 'সেভ...') : t(lang, 'Save', 'সেভ')}
-                </span>
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'Print', 'প্রিন্ট')}</span>
+                </button>
+              </>
+            )}
 
-      {!canEdit && (
-        <div className="px-3 sm:px-5 py-2 text-[11px] text-slate-600 bg-slate-50">
-          {t(
-            lang,
-            'Read-only view. Only Rolling Mills Operators and Admins can edit.',
-            'শুধু দেখার মোড।',
-          )}
-        </div>
-      )}
+            {activeShiftRecord && !showEditor && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => exportRollingShiftCsv(activeShiftRecord)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                  title="Export Shift CSV"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerReportPrint({
+                      lang,
+                      title: t(
+                        lang,
+                        `Rolling Mill Shift Report (${draft.shiftDate} · ${draft.productSize})`,
+                        `রোলিং মিল শিফট রিপোর্ট (${draft.shiftDate} · ${draft.productSize})`,
+                      ),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'Print', 'প্রিন্ট')}</span>
+                </button>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDelete(false);
+                      setMobileTab('hourly');
+                      setDraft(toShiftDraft(activeShiftRecord));
+                      setIsEditing(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer whitespace-nowrap"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>{t(lang, 'Edit Shift', 'এডিট')}</span>
+                  </button>
+                )}
+              </>
+            )}
 
-      {error && (
-        <div className="px-3 sm:px-5 py-2.5 text-xs text-red-700 bg-red-50">
-          {error}
-        </div>
-      )}
-      {notice && (
-        <div className="px-3 sm:px-5 py-2.5 text-xs text-emerald-800 bg-emerald-50">
-          {notice}
-        </div>
-      )}
+            {canEdit && !showEditor && (
+              <>
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  title={t(lang, 'Import CSV', 'CSV ইম্পোর্ট')}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {importing ? t(lang, 'Importing...', 'ইম্পোর্ট...') : t(lang, 'Import', 'ইম্পোর্ট')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={startNewShift}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{t(lang, 'Log Shift', 'নতুন শিফট')}</span>
+                </button>
+              </>
+            )}
 
-      {/* Compact single-row Shift Selector */}
-      {shifts.length > 0 && (
-        <div className="px-3 sm:px-5 py-2 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center gap-2 no-print">
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-md px-1.5 py-0.5">
-              <input
-                type="date"
-                value={dateFilter === 'all' ? '' : dateFilter}
+            {showEditor && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditing(false);
+                    if (selectedId === 'new') {
+                      setSelectedId('all');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer whitespace-nowrap"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'Cancel', 'বাতিল')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {saving ? t(lang, 'Saving...', 'সেভ...') : t(lang, 'Save Shift', 'শিফট সেভ')}
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Clear Bilingual Rolling Guide (Eliminates Confusion) */}
+        {showGuide && (
+          <div className="px-4 sm:px-6 py-3.5 bg-sky-50/50 text-xs text-slate-700 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 no-print">
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '1. Counter vs Hourly Pcs', '১. কাউন্টার রিডিং বনাম ঘণ্টার পিস')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
+                {t(
+                  lang,
+                  'Enter cumulative counter (50, 105, 160) OR type hourly pcs directly — total pcs and running counts sync automatically.',
+                  'কাউন্টার রিডিং (যেমন ৫০, ১০৫) অথবা সরাসরি প্রতি ঘণ্টার পিস লিখুন — মোট হিসাব অটো আপডেট হবে।',
+                )}
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '2. Hot vs Reheat Burn Loss', '২. হট চার্জিং বনাম বাত্তি (রীহিট) লস')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
+                {t(
+                  lang,
+                  'Hot Charging uses ~1.5% burning loss while Reheat (বাত্তি) uses ~3.0%. Effective Burn % blends both.',
+                  'হট চার্জিং-এ ~১.৫% এবং রীহিটে ~৩.০% বার্নিং লস ধরা হয়। গড় বার্নিং লস % দুটির সমন্বয়ে হিসাব হয়।',
+                )}
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '3. Net Finished Output', '৩. নিট ফিনিশড ওজন')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
+                {t(
+                  lang,
+                  'Net Output = Input Billet Weight − (Burning Loss + Head & Tail kg + Cold Shear %).',
+                  'নিট আউটপুট = মোট ইনপুট ওজন − (বার্নিং লস + হেড-টেইল কেজি + কোল্ড শিয়ার %)।',
+                )}
+              </p>
+            </div>
+            <div>
+              <div className="font-semibold text-slate-900">
+                {t(lang, '4. Inspect Any Shift', '৪. শিফট বিস্তারিত দেখা')}
+              </div>
+              <p className="mt-0.5 text-slate-600 leading-relaxed">
+                {t(
+                  lang,
+                  'Click any shift row or tab below to view hourly breakdown, billet loss math, and stoppages.',
+                  'নিচের যেকোনো শিফট সারিতে ক্লিক করলে ঘণ্টাভিত্তিক উৎপাদন, বিলেট হিসাব ও ফল্ট লগ দেখতে পাবেন।',
+                )}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {!canEdit && (
+          <div className="px-4 sm:px-6 py-2 text-xs text-slate-600 bg-slate-50">
+            {t(
+              lang,
+              'View-only access. Contact an Admin if you need permission to log or edit rolling shifts.',
+              'শুধু দেখার অনুমতি। শিফট যোগ বা এডিট করতে এডমিনের সাথে যোগাযোগ করুন।',
+            )}
+          </div>
+        )}
+
+        {error && (
+          <div className="px-4 sm:px-6 py-2.5 text-xs text-red-700 bg-red-50 flex items-center justify-between gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError(null)} className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div className="px-4 sm:px-6 py-2.5 text-xs text-emerald-800 bg-emerald-50 flex items-center justify-between gap-2">
+            <span>{notice}</span>
+            <button type="button" onClick={() => setNotice(null)} className="cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Shift Filter & Quick Navigation Strip */}
+        {shifts.length > 0 && (
+          <div className="px-4 sm:px-6 py-2.5 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center gap-2.5 no-print">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-lg px-2 py-1">
+                <input
+                  type="date"
+                  value={dateFilter === 'all' ? '' : dateFilter}
+                  onChange={(e) => {
+                    const nextDate = e.target.value || 'all';
+                    setDateFilter(nextDate);
+                    setIsEditing(false);
+                    setConfirmDelete(false);
+                    if (nextDate === 'all') {
+                      setSelectedId('all');
+                    } else {
+                      const matches = shifts.filter((s) => s.shiftDate === nextDate);
+                      setSelectedId(matches.length === 1 ? matches[0].id : 'all');
+                    }
+                  }}
+                  aria-label={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
+                  title={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
+                  className="text-xs font-mono font-semibold text-slate-900 bg-transparent focus:outline-none py-0.5 cursor-pointer"
+                />
+                {dateFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDateFilter('all');
+                      setIsEditing(false);
+                      setConfirmDelete(false);
+                      setSelectedId('all');
+                    }}
+                    className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
+                    aria-label="Clear date filter"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <select
+                id="rolling-date-filter"
+                value={uniqueDates.includes(dateFilter) ? dateFilter : 'all'}
                 onChange={(e) => {
-                  const nextDate = e.target.value || 'all';
+                  const nextDate = e.target.value;
                   setDateFilter(nextDate);
                   setIsEditing(false);
                   setConfirmDelete(false);
@@ -703,1366 +1061,1593 @@ export function RollingMillsView({
                     setSelectedId(matches.length === 1 ? matches[0].id : 'all');
                   }
                 }}
-                aria-label={t(lang, 'Search by date', 'তারিখ দিয়ে খুঁজুন')}
-                title={t(lang, 'Search by date', 'তারিখ দিয়ে খুঁজুন')}
-                className="text-xs font-mono font-semibold text-slate-900 bg-transparent focus:outline-none py-0.5 cursor-pointer"
-              />
-              {dateFilter !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDateFilter('all');
-                    setIsEditing(false);
-                    setConfirmDelete(false);
-                    setSelectedId('all');
-                  }}
-                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
-                  aria-label="Clear date filter"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-            <select
-              id="rolling-date-filter"
-              value={uniqueDates.includes(dateFilter) ? dateFilter : 'all'}
-              onChange={(e) => {
-                const nextDate = e.target.value;
-                setDateFilter(nextDate);
-                setIsEditing(false);
-                setConfirmDelete(false);
-                if (nextDate === 'all') {
-                  setSelectedId('all');
-                } else {
-                  const matches = shifts.filter((s) => s.shiftDate === nextDate);
-                  if (matches.length === 1) {
-                    setSelectedId(matches[0].id);
-                  } else {
-                    setSelectedId('all');
-                  }
-                }
-              }}
-              aria-label="Filter shifts by date"
-              className="px-2 py-1 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none"
-            >
-              <option value="all">
-                {t(lang, `All Dates (${uniqueDates.length})`, `সব তারিখ (${uniqueDates.length})`)}
-              </option>
-              {uniqueDates.map((d) => (
-                <option key={d} value={d}>
-                  {d}
+                aria-label="Filter shifts by date"
+                className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none"
+              >
+                <option value="all">
+                  {t(lang, `All Dates (${uniqueDates.length})`, `সব তারিখ (${uniqueDates.length})`)}
                 </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={selectedId === 'all'}
-              onClick={() => stepShift('prev')}
-              className="p-1 rounded-md bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-35 cursor-pointer"
-              title={t(lang, 'Previous shift', 'আগের শিফট')}
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              disabled={
-                visibleShifts.length === 0 ||
-                (selectedId !== 'all' && activeVisibleIndex >= visibleShifts.length - 1)
-              }
-              onClick={() => stepShift('next')}
-              className="p-1 rounded-md bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-35 cursor-pointer"
-              title={t(lang, 'Next shift', 'পরের শিফট')}
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-            <span className="sm:hidden ml-auto text-[11px] text-slate-500 tabular-nums">
-              {selectedId === 'all'
-                ? t(lang, `Total (${visibleShifts.length})`, `মোট (${visibleShifts.length})`)
-                : `${activeVisibleIndex >= 0 ? activeVisibleIndex + 1 : 0}/${visibleShifts.length}`}
-            </span>
-          </div>
+                {uniqueDates.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setIsEditing(false);
-                setConfirmDelete(false);
-                setSelectedId('all');
-              }}
-              className={`px-2.5 py-1 text-left rounded-md border transition-colors shrink-0 cursor-pointer text-[11px] whitespace-nowrap tabular-nums ${
-                selectedId === 'all' && !showEditor
-                  ? 'bg-slate-900 border-slate-900 text-white font-semibold'
-                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              {dateFilter === 'all'
-                ? t(lang, `Total (${visibleShifts.length})`, `মোট (${visibleShifts.length})`)
-                : t(lang, `Date Total (${visibleShifts.length})`, `দিনের মোট (${visibleShifts.length})`)}
-            </button>
-            {visibleShiftRows.map(({ shift: s, summary: sum }) => {
-              const active = selectedId === s.id;
-              return (
+              <div className="inline-flex items-center bg-white border border-slate-300 rounded-lg overflow-hidden">
                 <button
-                  key={s.id}
                   type="button"
-                  onClick={() => {
-                    setIsEditing(false);
-                    setConfirmDelete(false);
-                    setSelectedId(s.id);
-                  }}
-                  className={`px-2.5 py-1 text-left rounded-md border transition-colors shrink-0 cursor-pointer text-[11px] whitespace-nowrap tabular-nums ${
-                    active
-                      ? 'bg-slate-900 border-slate-900 text-white font-semibold'
-                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
+                  disabled={selectedId === 'all'}
+                  onClick={() => stepShift('prev')}
+                  className="px-2 py-1.5 text-slate-700 hover:bg-slate-50 disabled:opacity-35 cursor-pointer border-r border-slate-200"
+                  title={t(lang, 'Previous shift', 'আগের শিফট')}
                 >
-                  {s.shiftDate.slice(5)} · {s.productSize} · {sum.totalPcs}pc
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Empty State */}
-      {!showEditor && shifts.length === 0 && (
-        <div className="p-8 text-center">
-          <h2 className="text-sm font-semibold text-slate-900">
-            {t(lang, 'No Rolling Mills shifts recorded yet', 'এখনো কোনো রোলিং মিল শিফট এন্ট্রি নেই')}
-          </h2>
-          {canEdit && (
-            <button
-              type="button"
-              onClick={startNewShift}
-              className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{t(lang, 'Log First Shift', 'প্রথম শিফট যোগ করুন')}</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Default Combined Total Summary across all shifts when selectedId === 'all' */}
-      {!showEditor && shifts.length > 0 && selectedId === 'all' && (
-        <div className="divide-y divide-slate-200">
-          {/* Unified Flush 4-Metric Total Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-slate-200 bg-slate-50/40 tabular-nums">
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-sky-800 truncate">
-                {t(lang, 'Total Production', 'মোট উৎপাদন')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-slate-900">
-                {allAgg.totalBillets.toLocaleString()}{' '}
-                <span className="text-[10px] sm:text-xs font-medium text-slate-500">pc</span>
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 truncate">
-                {allAgg.count} {t(lang, 'shifts', 'শিফট')} · {t(lang, 'Hot', 'হট')} {allAgg.totalHotPcs} ·{' '}
-                {t(lang, 'Reheat', 'বাত্তি')} {allAgg.totalReheatPcs}
+                <button
+                  type="button"
+                  disabled={
+                    visibleShifts.length === 0 ||
+                    (selectedId !== 'all' && activeVisibleIndex >= visibleShifts.length - 1)
+                  }
+                  onClick={() => stepShift('next')}
+                  className="px-2 py-1.5 text-slate-700 hover:bg-slate-50 disabled:opacity-35 cursor-pointer"
+                  title={t(lang, 'Next shift', 'পরের শিফট')}
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
 
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-slate-600 truncate">
-                {t(lang, 'Effective Burn Loss', 'গড় বার্নিং লস')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-slate-900">
-                {allAgg.effectiveBurningLossPct.toFixed(2)}%
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 font-mono truncate">
-                {allAgg.totalBurningLossKg.toLocaleString(undefined, {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}{' '}
-                kg ({allAgg.totalBurningLossMt.toFixed(3)} MT)
-              </div>
-            </div>
-
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-slate-600 truncate">
-                {t(lang, 'Total Input Weight', 'মোট ইনপুট ওজন')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-slate-900">
-                {allAgg.totalInputMt.toFixed(4)}{' '}
-                <span className="text-[10px] sm:text-xs font-medium text-slate-500">MT</span>
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 font-mono truncate">
-                {allAgg.totalInputKg.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg
-              </div>
-            </div>
-
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-emerald-800 truncate">
-                {t(lang, 'Total Finished Output', 'মোট নিট আউটপুট')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-emerald-700">
-                {allAgg.totalNetOutputMt.toFixed(4)}{' '}
-                <span className="text-[10px] sm:text-xs font-medium text-slate-500">MT</span>
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 font-mono truncate">
-                {t(lang, 'Total Loss', 'মোট লস')}: {allAgg.totalLossMt.toFixed(4)} MT
-              </div>
-            </div>
-          </div>
-
-          {/* Compact Total Weight & Loss Breakdown strip (matches sheet totals) */}
-          <div className="px-3 sm:px-5 py-2 bg-slate-50/60 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-600 tabular-nums">
-            <span>
-              <strong className="text-blue-700">{t(lang, 'Hot', 'হট')}:</strong>{' '}
-              {allAgg.totalHotPcs.toLocaleString()} pc ({allAgg.totalHotBurningLossKg.toFixed(2)} kg)
-            </span>
-            <span>
-              <strong className="text-amber-700">{t(lang, 'Reheat', 'বাত্তি')}:</strong>{' '}
-              {allAgg.totalReheatPcs.toLocaleString()} pc ({allAgg.totalReheatBurningLossKg.toFixed(2)} kg)
-            </span>
-            <span>
-              <strong>{t(lang, 'H&T + Shear', 'হেড ও শিয়ার')}:</strong>{' '}
-              {(allAgg.totalHeadTailLossKg + allAgg.totalColdShearLossKg).toFixed(2)} kg
-            </span>
-            <span className="font-mono font-semibold text-red-700">
-              {t(lang, 'Total Loss', 'মোট লস')}: {allAgg.totalLossKg.toFixed(2)} kg ({allAgg.totalLossMt.toFixed(4)} MT)
-            </span>
-          </div>
-
-          {/* All Rolling Shifts Summary Table */}
-          <div className="overflow-x-auto custom-scrollbar">
-            <table className="w-full text-left border-collapse text-xs tabular-nums">
-              <thead>
-                <tr className="bg-slate-900 text-slate-100 whitespace-nowrap">
-                  <th className="py-2.5 px-3 sm:px-4 font-semibold">{t(lang, 'Date / Size', 'তারিখ / সাইজ')}</th>
-                  <th className="hidden lg:table-cell py-2.5 px-3 font-medium">{t(lang, 'Shift Window', 'শিফট সময়')}</th>
-                  <th className="py-2.5 px-2.5 sm:px-3 font-medium text-right">{t(lang, 'Pcs', 'পিস')}</th>
-                  <th className="hidden sm:table-cell py-2.5 px-3 font-medium text-right">{t(lang, 'Burn %', 'লস %')}</th>
-                  <th className="hidden md:table-cell py-2.5 px-3 font-medium text-right">{t(lang, 'Input MT', 'ইনপুট MT')}</th>
-                  <th className="hidden sm:table-cell py-2.5 px-3 font-medium text-right">{t(lang, 'Loss MT', 'লস MT')}</th>
-                  <th className="py-2.5 px-3 sm:px-4 font-medium text-right">{t(lang, 'Net MT', 'নিট MT')}</th>
-                  {canEdit && (
-                    <th className="py-2.5 px-3 font-medium text-right no-print">{t(lang, 'Act', 'এডিট')}</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {visibleShiftRows.map(({ shift: s, summary: sum }) => (
-                  <tr
+            <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditing(false);
+                  setConfirmDelete(false);
+                  setSelectedId('all');
+                }}
+                className={`px-2.5 py-1 text-left rounded-lg border transition-colors shrink-0 cursor-pointer text-xs whitespace-nowrap tabular-nums ${
+                  selectedId === 'all' && !showEditor
+                    ? 'bg-slate-900 border-slate-900 text-white font-semibold'
+                    : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                {dateFilter === 'all'
+                  ? t(lang, `All Shifts (${visibleShifts.length})`, `সব শিফট (${visibleShifts.length})`)
+                  : t(lang, `Day Summary (${visibleShifts.length})`, `দিনের মোট (${visibleShifts.length})`)}
+              </button>
+              {visibleShiftRows.map(({ shift: s, summary: sum }) => {
+                const active = selectedId === s.id;
+                return (
+                  <button
                     key={s.id}
+                    type="button"
                     onClick={() => {
                       setIsEditing(false);
                       setConfirmDelete(false);
                       setSelectedId(s.id);
                     }}
-                    className="hover:bg-sky-50/40 cursor-pointer transition-colors whitespace-nowrap"
+                    className={`px-2.5 py-1 text-left rounded-lg border transition-colors shrink-0 cursor-pointer text-xs whitespace-nowrap tabular-nums ${
+                      active
+                        ? 'bg-sky-600 border-sky-600 text-white font-semibold'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                    }`}
                   >
-                    <td className="py-2.5 px-3 sm:px-4">
-                      <span className="font-mono font-semibold text-slate-900">
-                        <span className="hidden sm:inline">{s.shiftDate}</span>
-                        <span className="sm:hidden">{s.shiftDate.slice(5)}</span>
-                      </span>
-                      <span className="mx-1.5 text-slate-300">·</span>
-                      <span className="text-slate-700 font-medium">{s.productSize}</span>
-                    </td>
-                    <td className="hidden lg:table-cell py-2.5 px-3 font-mono text-slate-600">
-                      {s.startTime} – {s.endTime} ({sum.totalDurationHrs.toFixed(2)}h)
-                    </td>
-                    <td className="py-2.5 px-2.5 sm:px-3 text-right font-mono font-semibold text-slate-900">
-                      {sum.totalPcs.toLocaleString()}
-                    </td>
-                    <td className="hidden sm:table-cell py-2.5 px-3 text-right font-mono text-slate-600">
-                      {sum.effectiveBurningLossPct.toFixed(2)}%
-                    </td>
-                    <td className="hidden md:table-cell py-2.5 px-3 text-right font-mono text-slate-700">
-                      {sum.totalInputMt.toFixed(4)}
-                    </td>
-                    <td className="hidden sm:table-cell py-2.5 px-3 text-right font-mono text-red-700">
-                      {sum.totalLossMt.toFixed(4)}
-                    </td>
-                    <td className="py-2.5 px-3 sm:px-4 text-right font-mono font-semibold text-emerald-700">
-                      {sum.totalNetOutputMt.toFixed(4)}
-                    </td>
+                    {s.shiftDate.slice(5)} · {s.productSize} · {sum.totalPcs} pc
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Empty State */}
+      {!showEditor && shifts.length === 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+          <h2 className="text-base font-bold text-slate-900">
+            {t(lang, 'No Rolling Mill Shifts Recorded Yet', 'এখনো কোনো রোলিং মিল শিফট এন্ট্রি নেই')}
+          </h2>
+          <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
+            {t(
+              lang,
+              'Log a shift to track hourly billet counts, burning loss, head/tail & cold shear deductions, and downtime faults.',
+              'ঘণ্টাভিত্তিক বিলেট সংখ্যা, বার্নিং লস, হেড-টেইল/কোল্ড শিয়ার ও ফল্ট হিসাব করতে নতুন শিফট যোগ করুন।',
+            )}
+          </p>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={startNewShift}
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-sky-400" />
+              <span>{t(lang, 'Log First Shift', 'প্রথম শিফট যোগ করুন')}</span>
+            </button>
+          )}
+        </section>
+      )}
+
+      {/* ALL-SHIFTS OVERVIEW MODE */}
+      {!showEditor && shifts.length > 0 && selectedId === 'all' && (
+        <div className="space-y-4">
+          {/* KPI Strip + Charge Mix */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-slate-200 bg-slate-50/40 tabular-nums">
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="text-xs font-semibold text-sky-800 truncate">
+                  {t(lang, 'Total Billets Rolled', 'মোট রোলিং বিলেট')}
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-slate-900">
+                  {allAgg.totalBillets.toLocaleString()}{' '}
+                  <span className="text-xs font-medium text-slate-500">pc</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 truncate">
+                  {allAgg.count} {t(lang, 'shifts', 'শিফট')} · {t(lang, 'Hot', 'হট')}{' '}
+                  {allAgg.totalHotPcs.toLocaleString()} · {t(lang, 'Reheat', 'বাত্তি')}{' '}
+                  {allAgg.totalReheatPcs.toLocaleString()}
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="text-xs font-semibold text-slate-700 truncate">
+                  {t(lang, 'Total Input Weight', 'মোট ইনপুট ওজন')}
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-slate-900">
+                  {allAgg.totalInputMt.toFixed(4)}{' '}
+                  <span className="text-xs font-medium text-slate-500">MT</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 font-mono truncate">
+                  {allAgg.totalInputKg.toLocaleString(undefined, { maximumFractionDigits: 1 })} kg
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="text-xs font-semibold text-slate-700 truncate">
+                  {t(lang, 'Effective Burn Loss', 'গড় বার্নিং লস')}
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-red-700">
+                  {allAgg.effectiveBurningLossPct.toFixed(2)}
+                  <span className="text-sm font-medium text-slate-500">%</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 font-mono truncate">
+                  {allAgg.totalBurningLossMt.toFixed(3)} MT burn · {allAgg.totalLossMt.toFixed(3)} MT total
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-800 truncate">
+                    {t(lang, 'Net Finished Output', 'মোট নিট আউটপুট')}
+                  </span>
+                  <span className="text-[11px] font-mono font-semibold text-emerald-700">
+                    {allYieldPct.toFixed(1)}% {t(lang, 'yield', 'ফলন')}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-emerald-700">
+                  {allAgg.totalNetOutputMt.toFixed(4)}{' '}
+                  <span className="text-xs font-medium text-slate-500">MT</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 font-mono truncate">
+                  {allAgg.totalDurationHrs.toFixed(1)} hrs · {allAgg.totalFaultCount}{' '}
+                  {t(lang, 'faults', 'ফল্ট')}
+                </div>
+              </div>
+            </div>
+
+            {/* Clean Charge Mix & Loss Breakdown Bar */}
+            <div className="px-4 sm:px-6 py-3 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs tabular-nums">
+              <div className="flex-1 max-w-md space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-slate-600">
+                  <span className="font-semibold text-slate-800">
+                    {t(lang, 'Charging Mix', 'চার্জিং অনুপাত')}
+                  </span>
+                  <span className="font-mono">
+                    {allHotSharePct.toFixed(1)}% {t(lang, 'Hot', 'হট')} ·{' '}
+                    {(100 - allHotSharePct).toFixed(1)}% {t(lang, 'Reheat', 'বাত্তি')}
+                  </span>
+                </div>
+                <div className="h-2 w-full bg-slate-200 rounded-sm overflow-hidden flex">
+                  {allTotalBillets > 0 && (
+                    <>
+                      <div className="h-full bg-sky-600" style={{ width: `${allHotSharePct}%` }} />
+                      <div
+                        className="h-full bg-amber-500"
+                        style={{ width: `${100 - allHotSharePct}%` }}
+                      />
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-slate-600">
+                <span>
+                  <strong className="text-sky-800">{t(lang, 'Hot Burn', 'হট লস')}:</strong>{' '}
+                  {allAgg.totalHotBurningLossKg.toFixed(1)} kg
+                </span>
+                <span>
+                  <strong className="text-amber-800">{t(lang, 'Reheat Burn', 'বাত্তি লস')}:</strong>{' '}
+                  {allAgg.totalReheatBurningLossKg.toFixed(1)} kg
+                </span>
+                <span>
+                  <strong>{t(lang, 'H&T + Shear', 'হেড ও শিয়ার')}:</strong>{' '}
+                  {(allAgg.totalHeadTailLossKg + allAgg.totalColdShearLossKg).toFixed(1)} kg
+                </span>
+                <span className="font-mono font-semibold text-red-700">
+                  {t(lang, 'All Losses', 'মোট লস')}: {allAgg.totalLossMt.toFixed(4)} MT
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* Visual Shift Output Chart */}
+          {showChart && overviewChartData.length > 0 && (
+            <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 print-avoid-break">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {t(lang, 'Shift Production Output (MT)', 'প্রতি শিফটে রোলিং উৎপাদন (MT)')}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {t(
+                      lang,
+                      'Input billet tonnage vs net finished rod output across shifts',
+                      'প্রতি শিফটে ইনপুট বিলেট ওজন বনাম নিট ফিনিশড উৎপাদন (MT)',
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowChart(false)}
+                  className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer no-print"
+                >
+                  {t(lang, 'Hide chart', 'চার্ট লুকান')}
+                </button>
+              </div>
+              <div className="h-[210px] sm:h-[230px] w-full">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                  <BarChart data={overviewChartData} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis
+                      dataKey="label"
+                      tick={{ fontSize: 10, fill: '#475569' }}
+                      axisLine={{ stroke: '#CBD5E1' }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10, fill: '#475569' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      content={(props) => (
+                        <RollingChartTooltip
+                          active={props.active}
+                          payload={props.payload as readonly RollingChartTooltipPayload[] | undefined}
+                          lang={lang}
+                          mode="overview"
+                        />
+                      )}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '11px' }} />
+                    <Bar
+                      dataKey="inputMt"
+                      name={t(lang, 'Input (MT)', 'ইনপুট (MT)')}
+                      fill="#94A3B8"
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={28}
+                    />
+                    <Bar
+                      dataKey="netMt"
+                      name={t(lang, 'Net Output (MT)', 'নিট আউটপুট (MT)')}
+                      fill="#0284C7"
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={28}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+          )}
+
+          {/* All Rolling Shifts Table */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-4 sm:px-6 py-3 border-b border-slate-200 bg-slate-50/40 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">
+                {t(lang, 'Recorded Rolling Shifts', 'সংরক্ষিত রোলিং শিফট তালিকা')}
+              </h2>
+              <span className="text-xs text-slate-500">
+                {t(
+                  lang,
+                  'Click any row to inspect hourly breakdown, billet loss math & faults',
+                  'ঘণ্টাভিত্তিক হিসাব, বিলেট লস ও ফল্ট দেখতে যেকোনো সারিতে ক্লিক করুন',
+                )}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto custom-scrollbar">
+              <table className="w-full text-left border-collapse text-xs tabular-nums">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-600 border-b border-slate-200 whitespace-nowrap">
+                    <th className="py-2.5 px-4 sm:px-6 font-semibold">
+                      {t(lang, 'Date / Rod Size', 'তারিখ / সাইজ')}
+                    </th>
+                    <th className="hidden lg:table-cell py-2.5 px-3 font-semibold">
+                      {t(lang, 'Shift Window', 'শিফট সময়')}
+                    </th>
+                    <th className="py-2.5 px-3 font-semibold text-right">
+                      {t(lang, 'Billets (Pcs)', 'বিলেট (পিস)')}
+                    </th>
+                    <th className="hidden md:table-cell py-2.5 px-3 font-semibold text-right">
+                      {t(lang, 'Hot / Reheat', 'হট / বাত্তি')}
+                    </th>
+                    <th className="hidden sm:table-cell py-2.5 px-3 font-semibold text-right">
+                      {t(lang, 'Burn Loss %', 'বার্নিং লস %')}
+                    </th>
+                    <th className="hidden md:table-cell py-2.5 px-3 font-semibold text-right">
+                      {t(lang, 'Input (MT)', 'ইনপুট (MT)')}
+                    </th>
+                    <th className="hidden sm:table-cell py-2.5 px-3 font-semibold text-right">
+                      {t(lang, 'Total Loss (MT)', 'মোট লস (MT)')}
+                    </th>
+                    <th className="py-2.5 px-4 sm:px-6 font-semibold text-right">
+                      {t(lang, 'Net Output (MT)', 'নিট আউটপুট (MT)')}
+                    </th>
                     {canEdit && (
-                      <td className="py-2.5 px-3 text-right no-print">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setConfirmDelete(false);
-                            setMobileTab('hourly');
-                            setDraft(toShiftDraft(s));
-                            setSelectedId(s.id);
-                            setIsEditing(true);
-                          }}
-                          className="text-slate-500 hover:text-sky-700 cursor-pointer p-1"
-                          aria-label="Edit shift"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
+                      <th className="py-2.5 px-4 font-semibold text-right no-print">
+                        {t(lang, 'Actions', 'অ্যাকশন')}
+                      </th>
                     )}
                   </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="bg-slate-900 text-white font-semibold whitespace-nowrap">
-                  <td className="py-2.5 px-3 sm:px-4">
-                    {allAgg.count} {t(lang, 'Total', 'মোট')}
-                  </td>
-                  <td className="hidden lg:table-cell py-2.5 px-3 font-mono text-slate-300">
-                    {allAgg.totalDurationHrs.toFixed(2)} hrs
-                  </td>
-                  <td className="py-2.5 px-2.5 sm:px-3 text-right font-mono">
-                    {allAgg.totalBillets.toLocaleString()}
-                  </td>
-                  <td className="hidden sm:table-cell py-2.5 px-3 text-right font-mono">
-                    {allAgg.effectiveBurningLossPct.toFixed(2)}%
-                  </td>
-                  <td className="hidden md:table-cell py-2.5 px-3 text-right font-mono">
-                    {allAgg.totalInputMt.toFixed(4)}
-                  </td>
-                  <td className="hidden sm:table-cell py-2.5 px-3 text-right font-mono text-red-300">
-                    {allAgg.totalLossMt.toFixed(4)}
-                  </td>
-                  <td className="py-2.5 px-3 sm:px-4 text-right font-mono text-emerald-300">
-                    {allAgg.totalNetOutputMt.toFixed(4)}
-                  </td>
-                  {canEdit && <td className="py-2.5 px-3 no-print" />}
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {visibleShiftRows.map(({ shift: s, summary: sum }) => (
+                    <tr
+                      key={s.id}
+                      onClick={() => {
+                        setIsEditing(false);
+                        setConfirmDelete(false);
+                        setSelectedId(s.id);
+                      }}
+                      className="hover:bg-sky-50/40 cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      <td className="py-2.5 px-4 sm:px-6">
+                        <span className="font-mono font-semibold text-slate-900">
+                          <span className="hidden sm:inline">{s.shiftDate}</span>
+                          <span className="sm:hidden">{s.shiftDate.slice(5)}</span>
+                        </span>
+                        <span className="mx-1.5 text-slate-300">·</span>
+                        <span className="text-slate-700 font-semibold">{s.productSize}</span>
+                      </td>
+                      <td className="hidden lg:table-cell py-2.5 px-3 font-mono text-slate-600">
+                        {s.startTime} – {s.endTime} ({sum.totalDurationHrs.toFixed(1)}h)
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
+                        {sum.totalPcs.toLocaleString()}
+                      </td>
+                      <td className="hidden md:table-cell py-2.5 px-3 text-right font-mono text-slate-600">
+                        <span className="text-sky-700">{sum.hotChargingPcs}</span>
+                        <span className="mx-1 text-slate-300">/</span>
+                        <span className="text-amber-700">{sum.reheatPcs}</span>
+                      </td>
+                      <td className="hidden sm:table-cell py-2.5 px-3 text-right font-mono text-slate-600">
+                        {sum.effectiveBurningLossPct.toFixed(2)}%
+                      </td>
+                      <td className="hidden md:table-cell py-2.5 px-3 text-right font-mono text-slate-700">
+                        {sum.totalInputMt.toFixed(4)}
+                      </td>
+                      <td className="hidden sm:table-cell py-2.5 px-3 text-right font-mono text-red-700">
+                        {sum.totalLossMt.toFixed(4)}
+                      </td>
+                      <td className="py-2.5 px-4 sm:px-6 text-right font-mono font-bold text-emerald-700">
+                        {sum.totalNetOutputMt.toFixed(4)}
+                      </td>
+                      {canEdit && (
+                        <td className="py-2.5 px-4 text-right no-print">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDelete(false);
+                              setMobileTab('hourly');
+                              setDraft(toShiftDraft(s));
+                              setSelectedId(s.id);
+                              setIsEditing(true);
+                            }}
+                            className="text-slate-500 hover:text-sky-700 cursor-pointer p-1"
+                            aria-label="Edit shift"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-slate-100/90 text-slate-900 border-t border-slate-300 font-bold whitespace-nowrap">
+                    <td className="py-3 px-4 sm:px-6">
+                      {allAgg.count} {t(lang, 'Total Shifts', 'মোট শিফট')}
+                    </td>
+                    <td className="hidden lg:table-cell py-3 px-3 font-mono text-slate-600 font-medium">
+                      {allAgg.totalDurationHrs.toFixed(2)} hrs
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono">
+                      {allAgg.totalBillets.toLocaleString()}
+                    </td>
+                    <td className="hidden md:table-cell py-3 px-3 text-right font-mono font-medium">
+                      {allAgg.totalHotPcs.toLocaleString()} / {allAgg.totalReheatPcs.toLocaleString()}
+                    </td>
+                    <td className="hidden sm:table-cell py-3 px-3 text-right font-mono">
+                      {allAgg.effectiveBurningLossPct.toFixed(2)}%
+                    </td>
+                    <td className="hidden md:table-cell py-3 px-3 text-right font-mono">
+                      {allAgg.totalInputMt.toFixed(4)}
+                    </td>
+                    <td className="hidden sm:table-cell py-3 px-3 text-right font-mono text-red-700">
+                      {allAgg.totalLossMt.toFixed(4)}
+                    </td>
+                    <td className="py-3 px-4 sm:px-6 text-right font-mono text-emerald-700">
+                      {allAgg.totalNetOutputMt.toFixed(4)}
+                    </td>
+                    {canEdit && <td className="py-3 px-4 no-print" />}
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </section>
+
+          <ReportCommentsSection
+            lang={lang}
+            storageKey={`rolling_all_${dateFilter}`}
+            preparedBy={preparedBy}
+            reportTitle={t(
+              lang,
+              'Rolling Mill Summary Report',
+              'রোলিং মিল সারাংশ রিপোর্ট',
+            )}
+          />
         </div>
       )}
 
-      {/* Main Sheet Content (flat divide-y sections, zero nested card clutter) */}
+      {/* INDIVIDUAL SHIFT VIEW / EDITOR MODE */}
       {(showEditor || activeShiftRecord) && (
-        <div className="divide-y divide-slate-200">
-          {/* Shift Input Panel (slim line in view mode, expanded when editing) */}
-          <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-            <div className={`flex flex-wrap items-center justify-between gap-2 ${showEditor || showParams ? 'mb-3 pb-2.5 border-b border-slate-100' : ''}`}>
-              <div className="min-w-0">
-                <p className="text-xs text-slate-700 tabular-nums truncate">
-                  <span className="font-semibold text-slate-900">{draft.shiftDate}</span> ·{' '}
-                  {draft.productSize} · {draft.startTime}–{draft.endTime} (
-                  {formatDurationHrsMin(liveSummary.totalDurationHrs * 60, lang)}) ·{' '}
-                  {draft.initialBilletWeightKg}kg
-                </p>
-                <p className="text-[10px] sm:text-[11px] text-slate-500 tabular-nums truncate">
-                  {t(lang, 'Auto Eff. Loss', 'অটো বার্নিং লস')}{' '}
-                  {liveSummary.effectiveBurningLossPct.toFixed(2)}% · Hot {draft.hotBurningLossPct}% /
-                  Reheat {draft.reheatBurningLossPct}% / H&amp;T {draft.headTailLossKg}kg / Shear{' '}
-                  {draft.coldShearLossPct}%
-                </p>
+        <div className="space-y-4">
+          {/* Shift Settings + 4-KPI Strip */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+            {/* Shift Parameters Bar */}
+            <div className="px-4 sm:px-6 py-3.5">
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 ${
+                  showEditor || showParams ? 'mb-4 pb-3 border-b border-slate-200' : ''
+                }`}
+              >
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm text-slate-700 tabular-nums">
+                    <span className="font-bold text-slate-900">{draft.shiftDate}</span> ·{' '}
+                    <span className="font-semibold text-sky-800">{draft.productSize}</span> ·{' '}
+                    {draft.startTime}–{draft.endTime} (
+                    {formatDurationHrsMin(liveSummary.totalDurationHrs * 60, lang)}) ·{' '}
+                    {draft.initialBilletWeightKg} kg/billet
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
+                    {t(lang, 'Effective Burn Loss', 'গড় বার্নিং লস')}{' '}
+                    {liveSummary.effectiveBurningLossPct.toFixed(2)}% · Hot {draft.hotBurningLossPct}% /
+                    Reheat {draft.reheatBurningLossPct}% / H&amp;T {draft.headTailLossKg} kg / Shear{' '}
+                    {draft.coldShearLossPct}%
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 no-print">
+                  {!showEditor && (
+                    <button
+                      type="button"
+                      onClick={() => setShowParams((prev) => !prev)}
+                      className="text-xs font-semibold text-sky-700 hover:text-sky-900 underline cursor-pointer"
+                    >
+                      {showParams
+                        ? t(lang, 'Hide parameters', 'প্যারামিটার লুকান')
+                        : t(lang, 'Shift parameters', 'শিফট প্যারামিটার দেখুন')}
+                    </button>
+                  )}
+                  {activeShiftRecord && canEdit && !showEditor && (
+                    <div>
+                      {!confirmDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(true)}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-red-600 hover:text-red-700 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{t(lang, 'Delete Shift', 'মুছুন')}</span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-slate-600">{t(lang, 'Delete?', 'নিশ্চিত?')}</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleDelete()}
+                            disabled={deleting}
+                            className="px-2.5 py-1 bg-red-600 text-white rounded-md hover:bg-red-700 cursor-pointer"
+                          >
+                            {t(lang, 'Confirm', 'হ্যাঁ')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete(false)}
+                            className="px-2.5 py-1 bg-slate-100 text-slate-700 rounded-md hover:bg-slate-200 cursor-pointer"
+                          >
+                            {t(lang, 'No', 'না')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-3 no-print">
-                {!showEditor && (
-                  <button
-                    type="button"
-                    onClick={() => setShowParams((prev) => !prev)}
-                    className="text-xs font-medium text-sky-700 hover:text-sky-900 underline cursor-pointer"
-                  >
-                    {showParams
-                      ? t(lang, 'Hide details', 'সংক্ষিপ্ত করুন')
-                      : t(lang, 'Show details', 'বিস্তারিত দেখুন')}
-                  </button>
-                )}
-                {activeShiftRecord && canEdit && !showEditor && (
+
+              {(showEditor || showParams) && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
                   <div>
-                    {!confirmDelete ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(true)}
-                        className="inline-flex items-center gap-1 text-xs text-red-600 hover:text-red-700 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{t(lang, 'Delete Shift', 'মুছুন')}</span>
-                      </button>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Shift Date', 'তারিখ')}
+                    </label>
+                    {showEditor ? (
+                      <input
+                        type="date"
+                        value={draft.shiftDate}
+                        onChange={(e) => setDraft({ ...draft, shiftDate: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-sky-50/50 border border-sky-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                      />
                     ) : (
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="text-slate-600">{t(lang, 'Delete?', 'নিশ্চিত?')}</span>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete()}
-                          disabled={deleting}
-                          className="px-2.5 py-1 bg-red-600 text-white rounded hover:bg-red-700 cursor-pointer"
-                        >
-                          {t(lang, 'Confirm', 'হ্যাঁ')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDelete(false)}
-                          className="px-2.5 py-1 bg-slate-100 text-slate-700 rounded hover:bg-slate-200 cursor-pointer"
-                        >
-                          {t(lang, 'No', 'না')}
-                        </button>
+                      <div className="text-sm font-mono font-semibold text-slate-900">
+                        {draft.shiftDate}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
-            </div>
 
-            {(showEditor || showParams) && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Shift Date', 'তারিখ')}
-                </label>
-                {showEditor ? (
-                  <input
-                    type="date"
-                    value={draft.shiftDate}
-                    onChange={(e) => setDraft({ ...draft, shiftDate: e.target.value })}
-                    className="w-full px-2.5 py-1.5 text-sm font-mono bg-sky-50/50 border border-sky-200 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                  />
-                ) : (
-                  <div className="text-sm font-mono font-medium text-slate-900">{draft.shiftDate}</div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Product Size', 'রড সাইজ')}
-                </label>
-                {showEditor ? (
-                  <select
-                    value={draft.productSize}
-                    onChange={(e) => setDraft({ ...draft, productSize: e.target.value })}
-                    className="w-full px-2.5 py-1.5 text-sm bg-sky-50/50 border border-sky-200 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                  >
-                    {PRODUCT_SIZES.map((sz) => (
-                      <option key={sz} value={sz}>
-                        {sz}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="text-sm font-semibold text-slate-900">{draft.productSize}</div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Charge Type', 'চার্জের ধরন')}
-                </label>
-                {showEditor ? (
-                  <select
-                    value={draft.chargeType}
-                    onChange={(e) => handleChargeTypeChange(e.target.value as ChargeType)}
-                    className="w-full px-2.5 py-1.5 text-sm bg-sky-50/50 border border-sky-200 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                  >
-                    <option value="Both">Both</option>
-                    <option value="Hot Charging">Hot Charging</option>
-                    <option value="Reheat (বাত্তি)">Reheat (বাত্তি)</option>
-                  </select>
-                ) : (
-                  <div className="text-sm font-medium text-slate-900">{draft.chargeType}</div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Start Time', 'শুরুর সময়')}
-                </label>
-                {showEditor ? (
-                  <input
-                    type="time"
-                    value={toTimePickerValue(draft.startTime, '07:00')}
-                    onChange={(e) => handleTimePickerChange('startTime', e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-sm font-mono bg-sky-50/50 border border-sky-200 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                  />
-                ) : (
-                  <div className="text-sm font-mono text-slate-900">{draft.startTime}</div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Closing Time', 'শেষের সময়')}
-                </label>
-                {showEditor ? (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="time"
-                      value={toTimePickerValue(draft.endTime, '23:00')}
-                      onChange={(e) => handleTimePickerChange('endTime', e.target.value)}
-                      className="flex-1 min-w-0 px-2.5 py-1.5 text-sm font-mono bg-sky-50/50 border border-sky-200 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                    />
-                    <select
-                      aria-label={t(lang, 'Slot duration', 'স্লটের সময়')}
-                      value={draft.slotDurationMin}
-                      onChange={(e) =>
-                        regenerateSlotsForRange(
-                          draft.startTime,
-                          draft.endTime,
-                          Number(e.target.value) || 60,
-                        )
-                      }
-                      className="px-1.5 py-1.5 text-xs font-mono bg-white border border-sky-200 rounded-md"
-                    >
-                      <option value={30}>30m</option>
-                      <option value={60}>60m</option>
-                    </select>
-                  </div>
-                ) : (
-                  <div className="text-sm font-mono text-slate-900">{draft.endTime}</div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Billet Weight (kg)', 'বিলেট ওজন (কেজি)')}
-                </label>
-                {showEditor ? (
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={draft.initialBilletWeightKg}
-                    onChange={(e) =>
-                      setDraft({ ...draft, initialBilletWeightKg: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-md"
-                  />
-                ) : (
-                  <div className="text-sm font-mono tabular-nums font-medium text-slate-900">
-                    {draft.initialBilletWeightKg.toFixed(2)} kg
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Hot Burn Loss (%)', 'হট বার্নিং লস (%)')}
-                </label>
-                {showEditor ? (
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={draft.hotBurningLossPct}
-                    onChange={(e) =>
-                      setDraft({ ...draft, hotBurningLossPct: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-md"
-                  />
-                ) : (
-                  <div className="text-sm font-mono tabular-nums text-slate-900">
-                    {draft.hotBurningLossPct.toFixed(2)}%
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Reheat Loss (%)', 'রীহিট লস (%)')}
-                </label>
-                {showEditor ? (
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={draft.reheatBurningLossPct}
-                    onChange={(e) =>
-                      setDraft({ ...draft, reheatBurningLossPct: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-md"
-                  />
-                ) : (
-                  <div className="text-sm font-mono tabular-nums text-slate-900">
-                    {draft.reheatBurningLossPct.toFixed(2)}%
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Head & Tail Loss (kg)', 'হেড ও টেইল লস (কেজি)')}
-                </label>
-                {showEditor ? (
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={draft.headTailLossKg}
-                    onChange={(e) =>
-                      setDraft({ ...draft, headTailLossKg: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-md"
-                  />
-                ) : (
-                  <div className="text-sm font-mono tabular-nums text-slate-900">
-                    {draft.headTailLossKg.toFixed(2)} kg
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                  {t(lang, 'Cold Shear Loss (%)', 'কোল্ড শিয়ার লস (%)')}
-                </label>
-                {showEditor ? (
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={draft.coldShearLossPct}
-                    onChange={(e) =>
-                      setDraft({ ...draft, coldShearLossPct: Number(e.target.value) || 0 })
-                    }
-                    className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-md"
-                  />
-                ) : (
-                  <div className="text-sm font-mono tabular-nums text-slate-900">
-                    {draft.coldShearLossPct.toFixed(2)}%
-                  </div>
-                )}
-              </div>
-
-              <div className="col-span-2 sm:col-span-3 lg:col-span-5 pt-1 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
-                <div className="text-[11px] font-mono text-slate-600 shrink-0 tabular-nums">
-                  {t(lang, 'Window:', 'সময়:')}{' '}
-                  <strong className="text-slate-900">
-                    {formatDurationHrsMin(liveSummary.totalDurationHrs * 60, lang)}
-                  </strong>{' '}
-                  ({draft.startTime} – {draft.endTime}) · {liveSummary.normalizedHourly.length}{' '}
-                  {t(lang, 'slots', 'স্লট')}
-                </div>
-                {showEditor ? (
-                  <input
-                    type="text"
-                    value={draft.notes}
-                    onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
-                    placeholder={t(
-                      lang,
-                      'Shift remarks / instructions (optional)...',
-                      'শিফটের মন্তব্য / নির্দেশনা (ঐচ্ছিক)...',
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Product Size', 'রড সাইজ')}
+                    </label>
+                    {showEditor ? (
+                      <select
+                        value={draft.productSize}
+                        onChange={(e) => setDraft({ ...draft, productSize: e.target.value })}
+                        className="w-full px-2.5 py-1.5 text-xs bg-sky-50/50 border border-sky-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                      >
+                        {PRODUCT_SIZES.map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="text-sm font-semibold text-slate-900">{draft.productSize}</div>
                     )}
-                    className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
-                  />
-                ) : (
-                  draft.notes && (
-                    <div className="text-xs text-slate-600 truncate">{draft.notes}</div>
-                  )
-                )}
-              </div>
-            </div>
-            )}
-          </div>
+                  </div>
 
-          {/* Unified Flush 4-Metric Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-slate-200 bg-slate-50/40 tabular-nums">
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-sky-800 truncate">
-                {t(lang, 'Total Production', 'মোট উৎপাদন')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-slate-900">
-                {liveSummary.totalPcs.toLocaleString()}{' '}
-                <span className="text-[10px] sm:text-xs font-medium text-slate-500">pc</span>
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 truncate">
-                {t(lang, 'Hot', 'হট')} {liveSummary.hotChargingPcs} ·{' '}
-                {t(lang, 'Reheat', 'বাত্তি')} {liveSummary.reheatPcs}
-              </div>
-            </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Charge Type', 'চার্জের ধরন')}
+                    </label>
+                    {showEditor ? (
+                      <select
+                        value={draft.chargeType}
+                        onChange={(e) => handleChargeTypeChange(e.target.value as ChargeType)}
+                        className="w-full px-2.5 py-1.5 text-xs bg-sky-50/50 border border-sky-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                      >
+                        <option value="Both">Both (Hot & Reheat)</option>
+                        <option value="Hot Charging">Hot Charging</option>
+                        <option value="Reheat (বাত্তি)">Reheat (বাত্তি)</option>
+                      </select>
+                    ) : (
+                      <div className="text-sm font-medium text-slate-900">{draft.chargeType}</div>
+                    )}
+                  </div>
 
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-slate-600 truncate">
-                {t(lang, 'Effective Burn Loss', 'গড় বার্নিং লস')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-slate-900">
-                {liveSummary.effectiveBurningLossPct.toFixed(2)}%
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 font-mono truncate">
-                {liveSummary.totalBurningLossKg.toLocaleString(undefined, {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                })}{' '}
-                kg ({liveSummary.totalBurningLossMt.toFixed(3)} MT)
-              </div>
-            </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Start Time', 'শুরুর সময়')}
+                    </label>
+                    {showEditor ? (
+                      <input
+                        type="time"
+                        value={toTimePickerValue(draft.startTime, '07:00')}
+                        onChange={(e) => handleTimePickerChange('startTime', e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-sky-50/50 border border-sky-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                      />
+                    ) : (
+                      <div className="text-sm font-mono text-slate-900">{draft.startTime}</div>
+                    )}
+                  </div>
 
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-slate-600 truncate">
-                {t(lang, 'Input Weight', 'ইনপুট ওজন')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-slate-900">
-                {liveSummary.totalInputMt.toFixed(4)}{' '}
-                <span className="text-[10px] sm:text-xs font-medium text-slate-500">MT</span>
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 font-mono truncate">
-                {liveSummary.totalInputKg.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg
-              </div>
-            </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Closing Time & Slot', 'শেষের সময় ও স্লট')}
+                    </label>
+                    {showEditor ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="time"
+                          value={toTimePickerValue(draft.endTime, '23:00')}
+                          onChange={(e) => handleTimePickerChange('endTime', e.target.value)}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs font-mono bg-sky-50/50 border border-sky-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                        />
+                        <select
+                          aria-label={t(lang, 'Slot duration', 'স্লটের সময়')}
+                          value={draft.slotDurationMin}
+                          onChange={(e) =>
+                            regenerateSlotsForRange(
+                              draft.startTime,
+                              draft.endTime,
+                              Number(e.target.value) || 60,
+                            )
+                          }
+                          className="px-2 py-1.5 text-xs font-mono bg-white border border-sky-200 rounded-lg"
+                        >
+                          <option value={30}>30m</option>
+                          <option value={60}>60m</option>
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="text-sm font-mono text-slate-900">{draft.endTime}</div>
+                    )}
+                  </div>
 
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3.5">
-              <div className="text-[11px] font-medium text-emerald-800 truncate">
-                {t(lang, 'Finished Output', 'নিট আউটপুট')}
-              </div>
-              <div className="mt-0.5 font-mono text-lg sm:text-2xl font-bold text-emerald-700">
-                {liveSummary.totalNetOutputMt.toFixed(4)}{' '}
-                <span className="text-[10px] sm:text-xs font-medium text-slate-500">MT</span>
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-slate-500 font-mono truncate">
-                {liveSummary.perBilletNetFinishedKg.toFixed(2)} kg / billet
-              </div>
-            </div>
-          </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Billet Weight (kg)', 'বিলেট ওজন (কেজি)')}
+                    </label>
+                    {showEditor ? (
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={draft.initialBilletWeightKg}
+                        onChange={(e) =>
+                          setDraft({ ...draft, initialBilletWeightKg: Number(e.target.value) || 0 })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-lg"
+                      />
+                    ) : (
+                      <div className="text-sm font-mono tabular-nums font-medium text-slate-900">
+                        {draft.initialBilletWeightKg.toFixed(2)} kg
+                      </div>
+                    )}
+                  </div>
 
-          {/* Mobile-only section switcher (eliminates endless vertical scrolling) */}
-          <div className="xl:hidden grid grid-cols-4 bg-slate-100 divide-x divide-slate-200 no-print">
-            {(
-              [
-                ['hourly', t(lang, 'Hourly', 'ঘণ্টা')],
-                ['summary', t(lang, 'Summary', 'সারাংশ')],
-                ['weights', t(lang, 'Weight', 'ওজন')],
-                ['faults', `${t(lang, 'Faults', 'ফল্ট')} (${draft.faultLogs.length})`],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setMobileTab(key)}
-                className={`py-2 text-xs font-semibold transition-colors cursor-pointer truncate px-1 ${
-                  mobileTab === key
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Hot Burn Loss (%)', 'হট বার্নিং লস (%)')}
+                    </label>
+                    {showEditor ? (
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={draft.hotBurningLossPct}
+                        onChange={(e) =>
+                          setDraft({ ...draft, hotBurningLossPct: Number(e.target.value) || 0 })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-lg"
+                      />
+                    ) : (
+                      <div className="text-sm font-mono tabular-nums text-slate-900">
+                        {draft.hotBurningLossPct.toFixed(2)}%
+                      </div>
+                    )}
+                  </div>
 
-          {/* Hourly Breakdown Table + Fault Log & Calculation Summary */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 xl:divide-x divide-slate-200 items-start">
-            {/* Hourly Production Breakdown */}
-            <div
-              className={`xl:col-span-8 overflow-hidden ${
-                mobileTab === 'hourly' ? 'block' : 'hidden xl:block'
-              }`}
-            >
-              <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-slate-100 flex items-center justify-between gap-3">
-                <h2 className="text-xs sm:text-sm font-bold text-slate-900">
-                  {t(lang, 'Hourly Production Breakdown', 'ঘণ্টাভিত্তিক উৎপাদন বিবরণ')}
-                </h2>
-                {showEditor && (
-                  <button
-                    type="button"
-                    onClick={addHourlySlot}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>{t(lang, 'Add Slot', 'স্লট যোগ')}</span>
-                  </button>
-                )}
-              </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Reheat Loss (%)', 'রীহিট লস (%)')}
+                    </label>
+                    {showEditor ? (
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={draft.reheatBurningLossPct}
+                        onChange={(e) =>
+                          setDraft({ ...draft, reheatBurningLossPct: Number(e.target.value) || 0 })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-lg"
+                      />
+                    ) : (
+                      <div className="text-sm font-mono tabular-nums text-slate-900">
+                        {draft.reheatBurningLossPct.toFixed(2)}%
+                      </div>
+                    )}
+                  </div>
 
-              <div className="overflow-x-auto custom-scrollbar">
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="bg-slate-900 text-slate-100">
-                      <th className="py-2 px-2.5 sm:px-4 font-medium">{t(lang, 'Time Slot', 'সময়')}</th>
-                      <th className={`${showEditor ? '' : 'hidden sm:table-cell '}py-2 px-2 sm:px-3 font-medium text-right`}>
-                        {t(lang, 'Counter', 'কাউন্টার')}
-                      </th>
-                      <th className="py-2 px-2 sm:px-3 font-medium text-right">
-                        {t(lang, 'Hr (pc)', 'ঘণ্টায়')}
-                      </th>
-                      <th className="py-2 px-2 sm:px-3 font-medium text-right">
-                        {t(lang, 'Total', 'মোট')}
-                      </th>
-                      <th className="py-2 px-2 sm:px-3 font-medium">
-                        {t(lang, 'Type', 'ধরন')}
-                      </th>
-                      <th className={`${showEditor ? '' : 'hidden md:table-cell '}py-2 px-3 sm:px-4 font-medium`}>
-                        {t(lang, 'Notes', 'নোট')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {liveSummary.normalizedHourly.map((row, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/70">
-                        <td className="py-1.5 sm:py-2 px-2.5 sm:px-4 whitespace-nowrap font-mono text-[11px] sm:text-xs text-slate-800">
-                          {showEditor ? (
-                            <input
-                              type="text"
-                              value={draft.hourlyLogs[idx]?.timeSlot ?? row.timeSlot}
-                              onChange={(e) =>
-                                updateHourlyRow(idx, { timeSlot: e.target.value })
-                              }
-                              className="w-36 sm:w-44 px-2 py-1 text-xs font-mono border border-slate-200 rounded bg-white"
-                            />
-                          ) : (
-                            row.timeSlot
-                          )}
-                        </td>
-                        <td className={`${showEditor ? '' : 'hidden sm:table-cell '}py-1.5 sm:py-2 px-2 sm:px-3 text-right font-mono tabular-nums`}>
-                          {showEditor ? (
-                            <input
-                              type="number"
-                              min={0}
-                              placeholder="—"
-                              value={
-                                draft.hourlyLogs[idx]?.counterReading === null ||
-                                draft.hourlyLogs[idx]?.counterReading === undefined
-                                  ? ''
-                                  : draft.hourlyLogs[idx].counterReading
-                              }
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                updateHourlyRow(idx, {
-                                  counterReading: val === '' ? null : Number(val),
-                                });
-                              }}
-                              className="w-20 px-2 py-1 text-right text-xs font-mono tabular-nums bg-blue-50/60 border border-blue-200 rounded focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                            />
-                          ) : row.counterReading === null ? (
-                            <span className="text-slate-300">—</span>
-                          ) : (
-                            <span className="font-semibold text-slate-900">
-                              {row.counterReading}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-1.5 sm:py-2 px-2 sm:px-3 text-right font-mono tabular-nums text-slate-800">
-                          {showEditor ? (
-                            <input
-                              type="number"
-                              min={0}
-                              placeholder="—"
-                              value={row.counterReading === null ? '' : row.hourlyPcs}
-                              onChange={(e) => updateHourlyPcsCascade(idx, e.target.value)}
-                              title={t(
-                                lang,
-                                'Editing Hr (pc) shifts this and all later counter readings automatically',
-                                'ঘণ্টার পিস বদলালে পরের সব কাউন্টার রিডিং ও মোট উৎপাদন স্বয়ংক্রিয়ভাবে আপডেট হবে',
-                              )}
-                              className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums bg-emerald-50/70 border border-emerald-200 rounded focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-                            />
-                          ) : row.counterReading === null ? (
-                            <span className="text-slate-300">—</span>
-                          ) : (
-                            row.hourlyPcs
-                          )}
-                        </td>
-                        <td className="py-1.5 sm:py-2 px-2 sm:px-3 text-right font-mono tabular-nums font-medium text-slate-900">
-                          {row.counterReading === null ? (
-                            <span className="text-slate-300">—</span>
-                          ) : (
-                            row.cumulativePcs
-                          )}
-                        </td>
-                        <td className="py-1.5 sm:py-2 px-2 sm:px-3 whitespace-nowrap">
-                          {showEditor ? (
-                            <select
-                              value={draft.hourlyLogs[idx]?.heatingType ?? row.heatingType}
-                              onChange={(e) =>
-                                updateHourlyRow(idx, {
-                                  heatingType: e.target.value as HeatingType,
-                                })
-                              }
-                              className="px-2 py-1 text-xs border border-slate-200 rounded bg-white"
-                            >
-                              <option value="Hot Charging">Hot Charging</option>
-                              <option value="Reheat (বাত্তি)">Reheat (বাত্তি)</option>
-                            </select>
-                          ) : (
-                            <span
-                              className={
-                                row.heatingType === 'Reheat (বাত্তি)'
-                                  ? 'text-amber-700 font-medium'
-                                  : 'text-blue-700 font-medium'
-                              }
-                            >
-                              <span className="hidden sm:inline">{row.heatingType}</span>
-                              <span className="sm:hidden">
-                                {row.heatingType === 'Reheat (বাত্তি)' ? 'Reheat' : 'Hot'}
-                              </span>
-                            </span>
-                          )}
-                        </td>
-                        <td className={`${showEditor ? '' : 'hidden md:table-cell '}py-1.5 sm:py-2 px-3 sm:px-4 text-slate-500 font-mono whitespace-nowrap`}>
-                          {showEditor ? (
-                            <input
-                              type="text"
-                              value={draft.hourlyLogs[idx]?.notes ?? ''}
-                              placeholder={row.counterReading !== null ? row.notes : ''}
-                              onChange={(e) =>
-                                updateHourlyRow(idx, { notes: e.target.value })
-                              }
-                              className="w-36 px-2 py-1 text-xs font-mono border border-slate-200 rounded bg-white placeholder:text-slate-500"
-                            />
-                          ) : (
-                            row.notes || '—'
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr className="bg-slate-900 text-white font-semibold">
-                      <td className="py-2 px-2.5 sm:px-4">{t(lang, 'Total', 'মোট')}</td>
-                      <td className={`${showEditor ? '' : 'hidden sm:table-cell '}py-2 px-2 sm:px-3 text-right font-mono tabular-nums`}>
-                        {liveSummary.totalPcs}
-                      </td>
-                      <td className="py-2 px-2 sm:px-3 text-right font-mono tabular-nums">
-                        {liveSummary.totalPcs}
-                      </td>
-                      <td className="py-2 px-2 sm:px-3 text-right font-mono tabular-nums">
-                        {liveSummary.totalPcs}
-                      </td>
-                      <td className="py-2 px-2 sm:px-3 text-[11px] font-normal text-slate-300">
-                        {liveSummary.activeIntervals} {t(lang, 'intv.', 'রিডিং')}
-                      </td>
-                      <td className={`${showEditor ? '' : 'hidden md:table-cell '}py-2 px-3 sm:px-4 text-[11px] font-normal text-slate-300`}>
-                        {draft.startTime} – {draft.endTime}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Head & Tail Loss (kg)', 'হেড ও টেইল লস (কেজি)')}
+                    </label>
+                    {showEditor ? (
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={draft.headTailLossKg}
+                        onChange={(e) =>
+                          setDraft({ ...draft, headTailLossKg: Number(e.target.value) || 0 })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-lg"
+                      />
+                    ) : (
+                      <div className="text-sm font-mono tabular-nums text-slate-900">
+                        {draft.headTailLossKg.toFixed(2)} kg
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {t(lang, 'Cold Shear Loss (%)', 'কোল্ড শিয়ার লস (%)')}
+                    </label>
+                    {showEditor ? (
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={draft.coldShearLossPct}
+                        onChange={(e) =>
+                          setDraft({ ...draft, coldShearLossPct: Number(e.target.value) || 0 })
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-lg"
+                      />
+                    ) : (
+                      <div className="text-sm font-mono tabular-nums text-slate-900">
+                        {draft.coldShearLossPct.toFixed(2)}%
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="col-span-2 sm:col-span-3 lg:col-span-5 pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="text-xs font-mono text-slate-600 shrink-0 tabular-nums">
+                      {t(lang, 'Window:', 'সময়:')}{' '}
+                      <strong className="text-slate-900">
+                        {formatDurationHrsMin(liveSummary.totalDurationHrs * 60, lang)}
+                      </strong>{' '}
+                      ({draft.startTime} – {draft.endTime}) · {liveSummary.normalizedHourly.length}{' '}
+                      {t(lang, 'slots', 'স্লট')}
+                    </div>
+                    {showEditor ? (
+                      <input
+                        type="text"
+                        value={draft.notes}
+                        onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
+                        placeholder={t(
+                          lang,
+                          'Shift remarks / instructions (optional)...',
+                          'শিফটের মন্তব্য / নির্দেশনা (ঐচ্ছিক)...',
+                        )}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                      />
+                    ) : (
+                      draft.notes && (
+                        <div className="text-xs text-slate-600 truncate">{draft.notes}</div>
+                      )
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Right Calculation Breakdown & Fault Log */}
-            <div className="xl:col-span-4 divide-y divide-slate-200">
-              {/* Fault & Setup Log */}
+            {/* 4-KPI Live Shift Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-slate-200 bg-slate-50/40 tabular-nums">
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="text-xs font-semibold text-sky-800 truncate">
+                  {t(lang, 'Total Billets Rolled', 'মোট উৎপাদন')}
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-slate-900">
+                  {liveSummary.totalPcs.toLocaleString()}{' '}
+                  <span className="text-xs font-medium text-slate-500">pc</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 truncate">
+                  {t(lang, 'Hot', 'হট')} {liveSummary.hotChargingPcs} ·{' '}
+                  {t(lang, 'Reheat', 'বাত্তি')} {liveSummary.reheatPcs}
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="text-xs font-semibold text-slate-700 truncate">
+                  {t(lang, 'Input Weight', 'ইনপুট ওজন')}
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-slate-900">
+                  {liveSummary.totalInputMt.toFixed(4)}{' '}
+                  <span className="text-xs font-medium text-slate-500">MT</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 font-mono truncate">
+                  {liveSummary.totalInputKg.toLocaleString(undefined, { maximumFractionDigits: 2 })} kg
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="text-xs font-semibold text-slate-700 truncate">
+                  {t(lang, 'Effective Burn Loss', 'গড় বার্নিং লস')}
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-red-700">
+                  {liveSummary.effectiveBurningLossPct.toFixed(2)}
+                  <span className="text-sm font-medium text-slate-500">%</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 font-mono truncate">
+                  {liveSummary.totalBurningLossKg.toLocaleString(undefined, {
+                    minimumFractionDigits: 1,
+                    maximumFractionDigits: 1,
+                  })}{' '}
+                  kg ({liveSummary.totalBurningLossMt.toFixed(3)} MT)
+                </div>
+              </div>
+
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-emerald-800 truncate">
+                    {t(lang, 'Finished Output', 'নিট আউটপুট')}
+                  </span>
+                  <span className="text-[11px] font-mono font-semibold text-emerald-700">
+                    {liveYieldPct.toFixed(1)}% {t(lang, 'yield', 'ফলন')}
+                  </span>
+                </div>
+                <div className="mt-1 font-mono text-xl sm:text-2xl font-bold text-emerald-700">
+                  {liveSummary.totalNetOutputMt.toFixed(4)}{' '}
+                  <span className="text-xs font-medium text-slate-500">MT</span>
+                </div>
+                <div className="mt-0.5 text-xs text-slate-500 font-mono truncate">
+                  {liveSummary.perBilletNetFinishedKg.toFixed(2)} kg / billet
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Hourly Output Bar Chart (when chart visible and shift has billets) */}
+          {showChart && liveSummary.totalPcs > 0 && (
+            <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 print-avoid-break">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {t(lang, 'Hourly Billet Output Pace', 'ঘণ্টাভিত্তিক উৎপাদনের গতি')}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {t(
+                      lang,
+                      'Blue = Hot Charging · Amber = Reheat (বাত্তি) · Peak:',
+                      'নীল = হট চার্জিং · হলুদ = রীহিট (বাত্তি) · সর্বোচ্চ:',
+                    )}{' '}
+                    {liveSummary.highestHourlyPcs} pc ({liveSummary.highestSlotLabel})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowChart(false)}
+                  className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer no-print"
+                >
+                  {t(lang, 'Hide chart', 'চার্ট লুকান')}
+                </button>
+              </div>
+              <div className="h-[180px] sm:h-[200px] w-full">
+                <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                  <BarChart data={hourlyChartData} margin={{ top: 6, right: 6, left: -18, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis
+                      dataKey="slot"
+                      tick={{ fontSize: 10, fill: '#475569' }}
+                      axisLine={{ stroke: '#CBD5E1' }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10, fill: '#475569' }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <Tooltip
+                      content={(props) => (
+                        <RollingChartTooltip
+                          active={props.active}
+                          payload={props.payload as readonly RollingChartTooltipPayload[] | undefined}
+                          lang={lang}
+                          mode="hourly"
+                        />
+                      )}
+                    />
+                    <Bar
+                      dataKey="hourlyPcs"
+                      name={t(lang, 'Billets', 'বিলেট')}
+                      radius={[3, 3, 0, 0]}
+                      maxBarSize={28}
+                    >
+                      {hourlyChartData.map((entry, idx) => (
+                        <Cell
+                          key={idx}
+                          fill={entry.heatingType === 'Reheat (বাত্তি)' ? '#F59E0B' : '#0284C7'}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </section>
+          )}
+
+          {/* Detailed Hourly Table + Billet Math & Faults */}
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
+            {/* Mobile-only section switcher */}
+            <div className="xl:hidden grid grid-cols-4 bg-slate-100 divide-x divide-slate-200 no-print">
+              {(
+                [
+                  ['hourly', t(lang, 'Hourly', 'ঘণ্টা')],
+                  ['summary', t(lang, 'KPIs', 'সারাংশ')],
+                  ['weights', t(lang, 'Weight', 'ওজন')],
+                  ['faults', `${t(lang, 'Faults', 'ফল্ট')} (${draft.faultLogs.length})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setMobileTab(key)}
+                  className={`py-2.5 text-xs font-semibold transition-colors cursor-pointer truncate px-1 ${
+                    mobileTab === key
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 xl:grid-cols-12 xl:divide-x divide-slate-200 items-start">
+              {/* Left: Hourly Production Breakdown */}
               <div
-                className={`p-3.5 sm:p-5 ${
-                  mobileTab === 'faults' ? 'block' : 'hidden xl:block'
+                className={`xl:col-span-8 overflow-hidden print:block print-show ${
+                  mobileTab === 'hourly' ? 'block' : 'hidden xl:block'
                 }`}
               >
-                <div className="flex items-center justify-between gap-3 mb-3">
-                  <h3 className="text-sm font-semibold text-slate-900">
-                    {t(lang, 'Setup & Fault Log', 'সেটআপ ও ফল্ট লগ')}
-                  </h3>
+                <div className="px-4 sm:px-6 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/40">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      {t(lang, 'Hourly Production Breakdown', 'ঘণ্টাভিত্তিক উৎপাদন বিবরণ')}
+                    </h2>
+                    {showEditor && (
+                      <p className="text-[11px] text-slate-500">
+                        {t(
+                          lang,
+                          'Enter Counter Reading OR Hr (pc) directly — cumulative total calculates automatically.',
+                          'কাউন্টার রিডিং অথবা সরাসরি ঘণ্টার পিস লিখুন — মোট হিসাব অটো হবে।',
+                        )}
+                      </p>
+                    )}
+                  </div>
                   {showEditor && (
                     <button
                       type="button"
-                      onClick={addFaultRow}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                      onClick={addHourlySlot}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg cursor-pointer whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>{t(lang, 'Add Fault', 'ফল্ট যোগ')}</span>
+                      <span>{t(lang, 'Add Slot', 'স্লট যোগ')}</span>
                     </button>
                   )}
                 </div>
 
-                {draft.faultLogs.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    {t(lang, 'No stoppages or faults logged.', 'কোনো স্টপেজ বা ফল্ট লগ নেই।')}
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {draft.faultLogs.map((f, idx) => (
-                      <div
-                        key={idx}
-                        className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2 text-xs"
-                      >
-                        {showEditor ? (
-                          <>
-                            <div className="grid grid-cols-2 gap-2">
+                <div className="overflow-x-auto custom-scrollbar">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <th className="py-2.5 px-3 sm:px-4 font-semibold">
+                          {t(lang, 'Time Slot', 'সময় স্লট')}
+                        </th>
+                        <th
+                          className={`${
+                            showEditor ? '' : 'hidden sm:table-cell '
+                          }py-2.5 px-2.5 sm:px-3 font-semibold text-right`}
+                        >
+                          {t(lang, 'Counter', 'কাউন্টার')}
+                        </th>
+                        <th className="py-2.5 px-2.5 sm:px-3 font-semibold text-right">
+                          {t(lang, 'Hr (Pcs)', 'ঘণ্টায় (পিস)')}
+                        </th>
+                        <th className="py-2.5 px-2.5 sm:px-3 font-semibold text-right">
+                          {t(lang, 'Running Total', 'মোট')}
+                        </th>
+                        <th className="py-2.5 px-2.5 sm:px-3 font-semibold">
+                          {t(lang, 'Charge Type', 'চার্জ')}
+                        </th>
+                        <th
+                          className={`${
+                            showEditor ? '' : 'hidden md:table-cell '
+                          }py-2.5 px-3 sm:px-4 font-semibold`}
+                        >
+                          {t(lang, 'Notes', 'নোট')}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {liveSummary.normalizedHourly.map((row, idx) => (
+                        <tr key={idx} className="hover:bg-slate-50/70">
+                          <td className="py-2 px-3 sm:px-4 whitespace-nowrap font-mono text-xs text-slate-800">
+                            {showEditor ? (
                               <input
-                                type="time"
-                                value={toTimePickerValue(f.startTime, '07:00')}
-                                onChange={(e) => {
-                                  const mins = parseTimeToMinutes(e.target.value);
-                                  if (mins !== null) {
-                                    updateFaultRow(idx, { startTime: formatMinutes12h(mins) });
-                                  }
-                                }}
-                                aria-label="Fault start time"
-                                className="px-2 py-1 font-mono bg-white border border-slate-200 rounded"
-                              />
-                              <input
-                                type="time"
-                                value={toTimePickerValue(f.endTime, '08:00')}
-                                onChange={(e) => {
-                                  const mins = parseTimeToMinutes(e.target.value);
-                                  if (mins !== null) {
-                                    updateFaultRow(idx, { endTime: formatMinutes12h(mins) });
-                                  }
-                                }}
-                                aria-label="Fault end time"
-                                className="px-2 py-1 font-mono bg-white border border-slate-200 rounded"
-                              />
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <select
-                                value={f.category}
+                                type="text"
+                                value={draft.hourlyLogs[idx]?.timeSlot ?? row.timeSlot}
                                 onChange={(e) =>
-                                  updateFaultRow(idx, {
-                                    category: e.target.value as FaultCategory,
+                                  updateHourlyRow(idx, { timeSlot: e.target.value })
+                                }
+                                className="w-36 sm:w-44 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md bg-white"
+                              />
+                            ) : (
+                              row.timeSlot
+                            )}
+                          </td>
+                          <td
+                            className={`${
+                              showEditor ? '' : 'hidden sm:table-cell '
+                            }py-2 px-2.5 sm:px-3 text-right font-mono tabular-nums`}
+                          >
+                            {showEditor ? (
+                              <input
+                                type="number"
+                                min={0}
+                                placeholder="—"
+                                value={
+                                  draft.hourlyLogs[idx]?.counterReading === null ||
+                                  draft.hourlyLogs[idx]?.counterReading === undefined
+                                    ? ''
+                                    : draft.hourlyLogs[idx].counterReading
+                                }
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  updateHourlyRow(idx, {
+                                    counterReading: val === '' ? null : Number(val),
+                                  });
+                                }}
+                                className="w-20 px-2 py-1 text-right text-xs font-mono tabular-nums bg-blue-50/60 border border-blue-200 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                              />
+                            ) : row.counterReading === null ? (
+                              <span className="text-slate-300">—</span>
+                            ) : (
+                              <span className="font-semibold text-slate-900">
+                                {row.counterReading}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-2.5 sm:px-3 text-right font-mono tabular-nums text-slate-800">
+                            {showEditor ? (
+                              <input
+                                type="number"
+                                min={0}
+                                placeholder="—"
+                                value={row.counterReading === null ? '' : row.hourlyPcs}
+                                onChange={(e) => updateHourlyPcsCascade(idx, e.target.value)}
+                                title={t(
+                                  lang,
+                                  'Editing Hr (pc) shifts this and all later counter readings automatically',
+                                  'ঘণ্টার পিস বদলালে পরের সব কাউন্টার রিডিং ও মোট উৎপাদন স্বয়ংক্রিয়ভাবে আপডেট হবে',
+                                )}
+                                className="w-16 px-2 py-1 text-right text-xs font-mono tabular-nums bg-emerald-50/70 border border-emerald-200 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
+                              />
+                            ) : row.counterReading === null ? (
+                              <span className="text-slate-300">—</span>
+                            ) : (
+                              row.hourlyPcs
+                            )}
+                          </td>
+                          <td className="py-2 px-2.5 sm:px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                            {row.counterReading === null ? (
+                              <span className="text-slate-300">—</span>
+                            ) : (
+                              row.cumulativePcs
+                            )}
+                          </td>
+                          <td className="py-2 px-2.5 sm:px-3 whitespace-nowrap">
+                            {showEditor ? (
+                              <select
+                                value={draft.hourlyLogs[idx]?.heatingType ?? row.heatingType}
+                                onChange={(e) =>
+                                  updateHourlyRow(idx, {
+                                    heatingType: e.target.value as HeatingType,
                                   })
                                 }
-                                className="flex-1 px-2 py-1 bg-white border border-slate-200 rounded"
+                                className="px-2 py-1 text-xs border border-slate-300 rounded-md bg-white"
                               >
-                                {FAULT_CATEGORIES.map((c) => (
-                                  <option key={c} value={c}>
-                                    {c}
-                                  </option>
-                                ))}
+                                <option value="Hot Charging">Hot Charging</option>
+                                <option value="Reheat (বাত্তি)">Reheat (বাত্তি)</option>
                               </select>
-                              <button
-                                type="button"
-                                onClick={() => removeFaultRow(idx)}
-                                className="text-red-600 hover:text-red-700 p-1 cursor-pointer"
-                                aria-label="Remove fault"
+                            ) : (
+                              <span
+                                className={
+                                  row.heatingType === 'Reheat (বাত্তি)'
+                                    ? 'text-amber-700 font-semibold'
+                                    : 'text-sky-700 font-semibold'
+                                }
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              value={f.description}
-                              onChange={(e) =>
-                                updateFaultRow(idx, { description: e.target.value })
-                              }
-                              placeholder={t(lang, 'Reason / Description', 'কারণ / বিবরণ')}
-                              className="w-full px-2 py-1 bg-white border border-slate-200 rounded"
-                            />
-                          </>
-                        ) : (
-                          <div>
-                            <div className="flex items-center justify-between gap-2 font-medium text-slate-900">
-                              <span className="font-mono">
-                                {f.startTime} – {f.endTime}
+                                <span className="hidden sm:inline">{row.heatingType}</span>
+                                <span className="sm:hidden">
+                                  {row.heatingType === 'Reheat (বাত্তি)' ? 'Reheat' : 'Hot'}
+                                </span>
                               </span>
-                              <span className="text-slate-500">{f.category}</span>
-                            </div>
-                            {f.description && (
-                              <p className="mt-1 text-slate-600">{f.description}</p>
                             )}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
+                          </td>
+                          <td
+                            className={`${
+                              showEditor ? '' : 'hidden md:table-cell '
+                            }py-2 px-3 sm:px-4 text-slate-500 font-mono whitespace-nowrap`}
+                          >
+                            {showEditor ? (
+                              <input
+                                type="text"
+                                value={draft.hourlyLogs[idx]?.notes ?? ''}
+                                placeholder={row.counterReading !== null ? row.notes : ''}
+                                onChange={(e) =>
+                                  updateHourlyRow(idx, { notes: e.target.value })
+                                }
+                                className="w-36 px-2 py-1 text-xs font-mono border border-slate-300 rounded-md bg-white placeholder:text-slate-400"
+                              />
+                            ) : (
+                              row.notes || '—'
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-slate-100/90 text-slate-900 border-t border-slate-300 font-bold">
+                        <td className="py-2.5 px-3 sm:px-4">{t(lang, 'Total', 'মোট')}</td>
+                        <td
+                          className={`${
+                            showEditor ? '' : 'hidden sm:table-cell '
+                          }py-2.5 px-2.5 sm:px-3 text-right font-mono tabular-nums`}
+                        >
+                          {liveSummary.totalPcs}
+                        </td>
+                        <td className="py-2.5 px-2.5 sm:px-3 text-right font-mono tabular-nums">
+                          {liveSummary.totalPcs}
+                        </td>
+                        <td className="py-2.5 px-2.5 sm:px-3 text-right font-mono tabular-nums">
+                          {liveSummary.totalPcs}
+                        </td>
+                        <td className="py-2.5 px-2.5 sm:px-3 text-xs font-normal text-slate-600">
+                          {liveSummary.activeIntervals} {t(lang, 'readings', 'রিডিং')}
+                        </td>
+                        <td
+                          className={`${
+                            showEditor ? '' : 'hidden md:table-cell '
+                          }py-2.5 px-3 sm:px-4 text-xs font-normal text-slate-600`}
+                        >
+                          {draft.startTime} – {draft.endTime}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
               </div>
 
-              {/* Billet Weight & Loss Calculation (Per-Billet 5-foot Billet) */}
-              <div
-                className={`p-3.5 sm:p-5 ${
-                  mobileTab === 'weights' ? 'block' : 'hidden xl:block'
-                }`}
-              >
-                <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                  {t(
-                    lang,
-                    'Billet Weight & Loss Calculation (Per-Billet)',
-                    'প্রতি বিলেট ওজন ও লস হিসাব (৫-ফুট বিলেট)',
+              {/* Right: Faults, Per-Billet Loss & KPIs */}
+              <div className="xl:col-span-4 divide-y divide-slate-200">
+                {/* Fault & Setup Log */}
+                <div
+                  className={`p-4 sm:p-5 print:block print-show ${
+                    mobileTab === 'faults' ? 'block' : 'hidden xl:block'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-3 mb-3">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      {t(lang, 'Setup & Fault Log', 'সেটআপ ও ফল্ট লগ')}
+                    </h3>
+                    {showEditor && (
+                      <button
+                        type="button"
+                        onClick={addFaultRow}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{t(lang, 'Add Fault', 'ফল্ট যোগ')}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {draft.faultLogs.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      {t(lang, 'No stoppages or faults logged for this shift.', 'এই শিফটে কোনো স্টপেজ বা ফল্ট লগ নেই।')}
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {draft.faultLogs.map((f, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-2 text-xs"
+                        >
+                          {showEditor ? (
+                            <>
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  type="time"
+                                  value={toTimePickerValue(f.startTime, '07:00')}
+                                  onChange={(e) => {
+                                    const mins = parseTimeToMinutes(e.target.value);
+                                    if (mins !== null) {
+                                      updateFaultRow(idx, { startTime: formatMinutes12h(mins) });
+                                    }
+                                  }}
+                                  aria-label="Fault start time"
+                                  className="px-2 py-1 font-mono bg-white border border-slate-300 rounded-md"
+                                />
+                                <input
+                                  type="time"
+                                  value={toTimePickerValue(f.endTime, '08:00')}
+                                  onChange={(e) => {
+                                    const mins = parseTimeToMinutes(e.target.value);
+                                    if (mins !== null) {
+                                      updateFaultRow(idx, { endTime: formatMinutes12h(mins) });
+                                    }
+                                  }}
+                                  aria-label="Fault end time"
+                                  className="px-2 py-1 font-mono bg-white border border-slate-300 rounded-md"
+                                />
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <select
+                                  value={f.category}
+                                  onChange={(e) =>
+                                    updateFaultRow(idx, {
+                                      category: e.target.value as FaultCategory,
+                                    })
+                                  }
+                                  className="flex-1 px-2 py-1 bg-white border border-slate-300 rounded-md"
+                                >
+                                  {FAULT_CATEGORIES.map((c) => (
+                                    <option key={c} value={c}>
+                                      {c}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => removeFaultRow(idx)}
+                                  className="text-red-600 hover:text-red-700 p-1 cursor-pointer"
+                                  aria-label="Remove fault"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <input
+                                type="text"
+                                value={f.description}
+                                onChange={(e) =>
+                                  updateFaultRow(idx, { description: e.target.value })
+                                }
+                                placeholder={t(lang, 'Reason / Description', 'কারণ / বিবরণ')}
+                                className="w-full px-2 py-1 bg-white border border-slate-300 rounded-md"
+                              />
+                            </>
+                          ) : (
+                            <div>
+                              <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
+                                <span className="font-mono">
+                                  {f.startTime} – {f.endTime}
+                                </span>
+                                <span className="text-amber-800">{f.category}</span>
+                              </div>
+                              {f.description && (
+                                <p className="mt-1 text-slate-600">{f.description}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   )}
-                </h3>
-                <dl className="divide-y divide-slate-100 text-xs">
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">
-                        {t(lang, 'Initial Billet Weight (5-foot)', 'প্রাথমিক বিলেট ওজন (৫-ফুট)')}
-                      </dt>
-                      <div className="text-[11px] text-slate-400">
-                        {t(lang, 'Standard billet input weight', 'স্ট্যান্ডার্ড বিলেট ওজন')}
-                      </div>
-                    </div>
-                    <dd className="font-mono tabular-nums text-slate-900 font-medium whitespace-nowrap">
-                      {liveSummary.perBilletInitialKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">
-                        {t(lang, 'Burning Loss', 'বার্নিং লস')} ({liveSummary.effectiveBurningLossPct.toFixed(2)}%)
-                      </dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {liveSummary.perBilletInitialKg.toFixed(0)} × {liveSummary.effectiveBurningLossPct.toFixed(2)}%
-                      </div>
-                    </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.perBilletBurningLossKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Head & Tail Loss', 'হেড ও টেইল লস')}</dt>
-                      <div className="text-[11px] text-slate-400">
-                        {t(lang, 'Fixed loss per billet', 'প্রতি বিলেটে নির্ধারিত লস')}
-                      </div>
-                    </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.perBilletHeadTailKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">
-                        {t(lang, 'Cold Shear Cutting Loss', 'কোল্ড শিয়ার কাটিং লস')} ({draft.coldShearLossPct.toFixed(1)}%)
-                      </dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {liveSummary.perBilletInitialKg.toFixed(0)} × {draft.coldShearLossPct.toFixed(1)}%
-                      </div>
-                    </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.perBilletColdShearKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3 font-medium">
-                    <dt className="text-slate-800">{t(lang, 'Total Loss per Billet', 'মোট লস / বিলেট')}</dt>
-                    <dd className="font-mono tabular-nums text-red-700 whitespace-nowrap">
-                      {liveSummary.perBilletTotalLossKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                  <div className="py-2.5 flex justify-between gap-3 font-semibold text-sm">
-                    <dt className="text-slate-900">{t(lang, 'Actual Finished Weight / Billet', 'নিট ফিনিশড ওজন / বিলেট')}</dt>
-                    <dd className="font-mono tabular-nums text-emerald-700 whitespace-nowrap">
-                      {liveSummary.perBilletNetFinishedKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                </dl>
-              </div>
+                </div>
 
-              {/* Complete 12-row Summary & KPIs from sheet */}
-              <div
-                className={`p-3.5 sm:p-5 ${
-                  mobileTab === 'summary' ? 'block' : 'hidden xl:block'
-                }`}
-              >
-                <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                  {t(lang, 'Summary & Key Performance Indicators', 'সারাংশ ও মূল সূচকসমূহ (KPI)')}
-                </h3>
-                <dl className="divide-y divide-slate-100 text-xs">
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Total Production', 'মোট উৎপাদন')}</dt>
-                      <div className="text-[11px] text-slate-400">
-                        {liveSummary.activeIntervals} {t(lang, 'intervals (pc)', 'টি রিডিং (পিস)')}
+                {/* Per-Billet Weight & Loss Calculation */}
+                <div
+                  className={`p-4 sm:p-5 print:block print-show ${
+                    mobileTab === 'weights' ? 'block' : 'hidden xl:block'
+                  }`}
+                >
+                  <h3 className="text-sm font-bold text-slate-900 mb-3">
+                    {t(
+                      lang,
+                      'Per-Billet Weight & Loss (5-foot)',
+                      'প্রতি বিলেট ওজন ও লস হিসাব (৫-ফুট)',
+                    )}
+                  </h3>
+                  <dl className="divide-y divide-slate-100 text-xs">
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700 font-medium">
+                          {t(lang, 'Initial Billet Weight', 'প্রাথমিক বিলেট ওজন')}
+                        </dt>
+                        <div className="text-[11px] text-slate-500">
+                          {t(lang, 'Standard input weight', 'স্ট্যান্ডার্ড বিলেট ওজন')}
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 font-semibold whitespace-nowrap">
+                        {liveSummary.perBilletInitialKg.toFixed(2)} kg
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 font-semibold whitespace-nowrap">
-                      {liveSummary.totalPcs.toLocaleString()} pc
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Highest Hourly Output', 'সর্বোচ্চ ঘণ্টাভিত্তিক')}</dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {liveSummary.highestSlotLabel}
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">
+                          {t(lang, 'Burning Loss', 'বার্নিং লস')} ({liveSummary.effectiveBurningLossPct.toFixed(2)}%)
+                        </dt>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {liveSummary.perBilletInitialKg.toFixed(0)} × {liveSummary.effectiveBurningLossPct.toFixed(2)}%
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.perBilletBurningLossKg.toFixed(2)} kg
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.highestHourlyPcs} pc
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Lowest Hourly Output', 'সর্বনিম্ন ঘণ্টাভিত্তিক')}</dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {liveSummary.lowestSlotLabel}
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">{t(lang, 'Head & Tail Loss', 'হেড ও টেইল লস')}</dt>
+                        <div className="text-[11px] text-slate-500">
+                          {t(lang, 'Fixed deduction per billet', 'প্রতি বিলেটে নির্ধারিত বাদ')}
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.perBilletHeadTailKg.toFixed(2)} kg
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.lowestHourlyPcs} pc
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Total Duration (hrs)', 'মোট সময় (ঘণ্টা)')}</dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {draft.startTime} – {draft.endTime}
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">
+                          {t(lang, 'Cold Shear Cutting Loss', 'কোল্ড শিয়ার লস')} ({draft.coldShearLossPct.toFixed(1)}%)
+                        </dt>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {liveSummary.perBilletInitialKg.toFixed(0)} × {draft.coldShearLossPct.toFixed(1)}%
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.perBilletColdShearKg.toFixed(2)} kg
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.totalDurationHrs.toFixed(2)} hrs
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Average Hourly Output', 'গড় ঘণ্টাভিত্তিক উৎপাদন')}</dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {t(lang, 'Avg per slot:', 'প্রতি স্লট গড়:')} {liveSummary.avgPerActiveSlot.toFixed(2)} pc
+                    <div className="py-2 flex justify-between gap-3 font-semibold">
+                      <dt className="text-slate-800">{t(lang, 'Total Loss per Billet', 'মোট লস / বিলেট')}</dt>
+                      <dd className="font-mono tabular-nums text-red-700 whitespace-nowrap">
+                        {liveSummary.perBilletTotalLossKg.toFixed(2)} kg
+                      </dd>
+                    </div>
+                    <div className="py-2.5 flex justify-between gap-3 font-bold text-sm">
+                      <dt className="text-slate-900">{t(lang, 'Net Finished / Billet', 'নিট ওজন / বিলেট')}</dt>
+                      <dd className="font-mono tabular-nums text-emerald-700 whitespace-nowrap">
+                        {liveSummary.perBilletNetFinishedKg.toFixed(2)} kg
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                {/* Shift KPIs */}
+                <div
+                  className={`p-4 sm:p-5 print:block print-show ${
+                    mobileTab === 'summary' ? 'block' : 'hidden xl:block'
+                  }`}
+                >
+                  <h3 className="text-sm font-bold text-slate-900 mb-3">
+                    {t(lang, 'Shift Performance Indicators', 'শিফট পারফরম্যান্স সূচক (KPI)')}
+                  </h3>
+                  <dl className="divide-y divide-slate-100 text-xs">
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">{t(lang, 'Total Billets', 'মোট উৎপাদন')}</dt>
+                        <div className="text-[11px] text-slate-500">
+                          {liveSummary.activeIntervals} {t(lang, 'active slots', 'সক্রিয় স্লট')}
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 font-semibold whitespace-nowrap">
+                        {liveSummary.totalPcs.toLocaleString()} pc
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.avgHourlyPcs.toFixed(2)}
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <dt className="text-slate-700">{t(lang, 'Total Hot Charging Pcs', 'মোট হট চার্জিং পিস')}</dt>
-                    <dd className="font-mono tabular-nums text-blue-700 font-medium whitespace-nowrap">
-                      {liveSummary.hotChargingPcs} pc
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <dt className="text-slate-700">{t(lang, 'Total Reheat (বাত্তি) Pcs', 'মোট রীহিট (বাত্তি) পিস')}</dt>
-                    <dd className="font-mono tabular-nums text-amber-700 font-medium whitespace-nowrap">
-                      {liveSummary.reheatPcs} pc
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Effective Burning Loss (%)', 'গড় বার্নিং লস (%)')}</dt>
-                      <div className="text-[11px] text-slate-400">
-                        {draft.hotBurningLossPct.toFixed(1)}% Hot · {draft.reheatBurningLossPct.toFixed(1)}% Reheat
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">{t(lang, 'Peak Hour', 'সর্বোচ্চ ঘণ্টা')}</dt>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {liveSummary.highestSlotLabel}
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.highestHourlyPcs} pc
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 font-medium whitespace-nowrap">
-                      {liveSummary.effectiveBurningLossPct.toFixed(2)}%
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Hot Charging Burning Loss', 'হট চার্জিং বার্নিং লস')}</dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {liveSummary.hotChargingPcs} × {liveSummary.perBilletInitialKg.toFixed(0)} × {draft.hotBurningLossPct.toFixed(1)}%
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">{t(lang, 'Lowest Active Hour', 'সর্বনিম্ন সক্রিয় ঘণ্টা')}</dt>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {liveSummary.lowestSlotLabel}
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.lowestHourlyPcs} pc
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.hotBurningLossKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3">
-                    <div>
-                      <dt className="text-slate-700">{t(lang, 'Reheat Burning Loss', 'রীহিট (বাত্তি) বার্নিং লস')}</dt>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        {liveSummary.reheatPcs} × {liveSummary.perBilletInitialKg.toFixed(0)} × {draft.reheatBurningLossPct.toFixed(1)}%
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">{t(lang, 'Average Pace', 'গড় ঘণ্টাভিত্তিক')}</dt>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {t(lang, 'Per active slot:', 'প্রতি সক্রিয় স্লট:')} {liveSummary.avgPerActiveSlot.toFixed(1)} pc
+                        </div>
                       </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.avgHourlyPcs.toFixed(1)} pc/hr
+                      </dd>
                     </div>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.reheatBurningLossKg.toFixed(2)} kg
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3 font-medium">
-                    <dt className="text-slate-800">{t(lang, 'Total Heat/Burning Loss (kg)', 'মোট বার্নিং লস (কেজি)')}</dt>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.totalBurningLossKg.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}{' '}
-                      kg
-                    </dd>
-                  </div>
-                  <div className="py-2 flex justify-between gap-3 font-medium">
-                    <dt className="text-slate-800">{t(lang, 'Total Heat/Burning Loss (MT)', 'মোট বার্নিং লস (MT)')}</dt>
-                    <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                      {liveSummary.totalBurningLossMt.toFixed(3)} MT
-                    </dd>
-                  </div>
-                </dl>
+                    <div className="py-2 flex justify-between gap-3">
+                      <dt className="text-slate-700">{t(lang, 'Hot Charging Pcs', 'হট চার্জিং পিস')}</dt>
+                      <dd className="font-mono tabular-nums text-sky-700 font-semibold whitespace-nowrap">
+                        {liveSummary.hotChargingPcs} pc
+                      </dd>
+                    </div>
+                    <div className="py-2 flex justify-between gap-3">
+                      <dt className="text-slate-700">{t(lang, 'Reheat (বাত্তি) Pcs', 'রীহিট (বাত্তি) পিস')}</dt>
+                      <dd className="font-mono tabular-nums text-amber-700 font-semibold whitespace-nowrap">
+                        {liveSummary.reheatPcs} pc
+                      </dd>
+                    </div>
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">{t(lang, 'Hot Burn Loss', 'হট বার্নিং লস')}</dt>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {liveSummary.hotChargingPcs} × {liveSummary.perBilletInitialKg.toFixed(0)} × {draft.hotBurningLossPct.toFixed(1)}%
+                        </div>
+                      </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.hotBurningLossKg.toFixed(2)} kg
+                      </dd>
+                    </div>
+                    <div className="py-2 flex justify-between gap-3">
+                      <div>
+                        <dt className="text-slate-700">{t(lang, 'Reheat Burn Loss', 'রীহিট বার্নিং লস')}</dt>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {liveSummary.reheatPcs} × {liveSummary.perBilletInitialKg.toFixed(0)} × {draft.reheatBurningLossPct.toFixed(1)}%
+                        </div>
+                      </div>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.reheatBurningLossKg.toFixed(2)} kg
+                      </dd>
+                    </div>
+                    <div className="py-2 flex justify-between gap-3 font-semibold">
+                      <dt className="text-slate-800">{t(lang, 'Total Burning Loss', 'মোট বার্নিং লস')}</dt>
+                      <dd className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                        {liveSummary.totalBurningLossKg.toFixed(1)} kg ({liveSummary.totalBurningLossMt.toFixed(3)} MT)
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
               </div>
             </div>
-          </div>
 
-          {/* Full Total Production Weight Summary Table */}
-          <div
-            className={`overflow-hidden ${
-              mobileTab === 'weights' ? 'block' : 'hidden xl:block'
-            }`}
-          >
-            <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-slate-100">
-              <h3 className="text-xs sm:text-sm font-bold text-slate-900">
-                {t(lang, 'Total Production Weight Summary', 'মোট উৎপাদন ওজন সারসংক্ষেপ')}
-              </h3>
+            {/* Full Production Weight Summary Table */}
+            <div
+              className={`overflow-hidden print:block print-show print-avoid-break ${
+                mobileTab === 'weights' ? 'block' : 'hidden xl:block'
+              }`}
+            >
+              <div className="px-4 sm:px-6 py-3 border-b border-slate-200 bg-slate-50/40">
+                <h3 className="text-sm font-bold text-slate-900">
+                  {t(lang, 'Total Production Weight Reconciliation', 'মোট উৎপাদন ওজন মিল হিসাব')}
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <th className="py-2.5 px-4 sm:px-6 font-semibold">{t(lang, 'Metric', 'বিবরণ')}</th>
+                      <th className="py-2.5 px-3 sm:px-4 font-semibold text-right">{t(lang, 'kg / Pcs', 'কেজি / পিস')}</th>
+                      <th className="py-2.5 px-3 sm:px-4 font-semibold text-right">{t(lang, 'Metric Tons (MT)', 'মেট্রিক টন (MT)')}</th>
+                      <th className="hidden sm:table-cell py-2.5 px-6 font-semibold">{t(lang, 'Formula Breakdown', 'হিসাবের সূত্র')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    <tr>
+                      <td className="py-2.5 px-4 sm:px-6 font-medium text-slate-900">
+                        {t(lang, 'Total Billets Produced', 'মোট উৎপাদিত বিলেট')}
+                      </td>
+                      <td className="py-2.5 px-3 sm:px-4 text-right font-mono tabular-nums text-slate-900">
+                        {liveSummary.totalPcs.toLocaleString()} pc
+                      </td>
+                      <td className="py-2.5 px-3 sm:px-4 text-right font-mono text-slate-400">—</td>
+                      <td className="hidden sm:table-cell py-2.5 px-6 text-slate-500">
+                        {t(lang, 'Sum of hourly billet counter intervals', 'ঘণ্টাভিত্তিক কাউন্টারের যোগফল')}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 sm:px-6 font-medium text-slate-900">
+                        {t(lang, 'Total Input Billet Weight', 'মোট ইনপুট বিলেট ওজন')}
+                      </td>
+                      <td className="py-2.5 px-3 sm:px-4 text-right font-mono tabular-nums text-slate-900">
+                        {liveSummary.totalInputKg.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}{' '}
+                        kg
+                      </td>
+                      <td className="py-2.5 px-3 sm:px-4 text-right font-mono tabular-nums text-slate-900">
+                        {liveSummary.totalInputMt.toFixed(4)}
+                      </td>
+                      <td className="hidden sm:table-cell py-2.5 px-6 font-mono text-slate-500">
+                        {liveSummary.totalPcs} pc × {liveSummary.perBilletInitialKg.toFixed(2)} kg/pc
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-4 sm:px-6 font-medium text-slate-900">
+                        {t(lang, 'Total Production Loss (Burn + H&T + Shear)', 'মোট প্রোডাকশন লস')}
+                      </td>
+                      <td className="py-2.5 px-3 sm:px-4 text-right font-mono tabular-nums text-red-700">
+                        {liveSummary.totalLossKg.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}{' '}
+                        kg
+                      </td>
+                      <td className="py-2.5 px-3 sm:px-4 text-right font-mono tabular-nums text-red-700">
+                        {liveSummary.totalLossMt.toFixed(4)}
+                      </td>
+                      <td className="hidden sm:table-cell py-2.5 px-6 font-mono text-slate-500">
+                        {liveSummary.totalPcs} pc × {liveSummary.perBilletTotalLossKg.toFixed(2)} kg/pc
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-100/80 font-bold border-t border-slate-300">
+                      <td className="py-3 px-4 sm:px-6 text-slate-900">
+                        {t(lang, 'Net Finished Rod Output', 'মোট প্রকৃত ফিনিশড ওজন')}
+                      </td>
+                      <td className="py-3 px-3 sm:px-4 text-right font-mono tabular-nums text-emerald-700">
+                        {liveSummary.totalNetOutputKg.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}{' '}
+                        kg
+                      </td>
+                      <td className="py-3 px-3 sm:px-4 text-right font-mono tabular-nums text-emerald-700">
+                        {liveSummary.totalNetOutputMt.toFixed(4)}
+                      </td>
+                      <td className="hidden sm:table-cell py-3 px-6 font-mono font-normal text-slate-600">
+                        {liveSummary.totalPcs} pc × {liveSummary.perBilletNetFinishedKg.toFixed(2)} kg/pc
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-slate-900 text-slate-100">
-                    <th className="py-2 px-3 sm:px-5 font-medium">{t(lang, 'Metric', 'বিবরণ')}</th>
-                    <th className="py-2 px-2 sm:px-4 font-medium text-right">{t(lang, 'kg', 'কেজি')}</th>
-                    <th className="py-2 px-3 sm:px-4 font-medium text-right">{t(lang, 'MT', 'টন')}</th>
-                    <th className="hidden sm:table-cell py-2 px-5 font-medium">{t(lang, 'Calculation / Notes', 'হিসাব / বিবরণ')}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  <tr>
-                    <td className="py-2 px-3 sm:px-5 font-medium text-slate-900">
-                      {t(lang, 'Total Billets Produced', 'মোট উৎপাদিত বিলেট')}
-                    </td>
-                    <td className="py-2 px-2 sm:px-4 text-right font-mono tabular-nums text-slate-900">
-                      {liveSummary.totalPcs.toLocaleString()}
-                    </td>
-                    <td className="py-2 px-3 sm:px-4 text-right font-mono text-slate-400">—</td>
-                    <td className="hidden sm:table-cell py-2 px-5 text-slate-500">
-                      {t(lang, 'Linked to Total Production', 'মোট উৎপাদন কাউন্টার থেকে সংযুক্ত')}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2 px-3 sm:px-5 font-medium text-slate-900">
-                      {t(lang, 'Total Input Billet Weight', 'মোট ইনপুট বিলেট ওজন')}
-                    </td>
-                    <td className="py-2 px-2 sm:px-4 text-right font-mono tabular-nums text-slate-900">
-                      {liveSummary.totalInputKg.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </td>
-                    <td className="py-2 px-3 sm:px-4 text-right font-mono tabular-nums text-slate-900">
-                      {liveSummary.totalInputMt.toFixed(4)}
-                    </td>
-                    <td className="hidden sm:table-cell py-2 px-5 font-mono text-slate-500">
-                      {liveSummary.totalPcs} pc × {liveSummary.perBilletInitialKg.toFixed(2)} kg/pc
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2 px-3 sm:px-5 font-medium text-slate-900">
-                      {t(lang, 'Total Production Loss', 'মোট প্রোডাকশন লস')}
-                    </td>
-                    <td className="py-2 px-2 sm:px-4 text-right font-mono tabular-nums text-red-700">
-                      {liveSummary.totalLossKg.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </td>
-                    <td className="py-2 px-3 sm:px-4 text-right font-mono tabular-nums text-red-700">
-                      {liveSummary.totalLossMt.toFixed(4)}
-                    </td>
-                    <td className="hidden sm:table-cell py-2 px-5 font-mono text-slate-500">
-                      {liveSummary.totalPcs} pc × {liveSummary.perBilletTotalLossKg.toFixed(2)} kg/pc
-                    </td>
-                  </tr>
-                  <tr className="bg-slate-50 font-semibold">
-                    <td className="py-2.5 px-3 sm:px-5 text-slate-900">
-                      {t(lang, 'Total Actual Output Weight', 'মোট প্রকৃত ফিনিশড ওজন')}
-                    </td>
-                    <td className="py-2.5 px-2 sm:px-4 text-right font-mono tabular-nums text-emerald-700">
-                      {liveSummary.totalNetOutputKg.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </td>
-                    <td className="py-2.5 px-3 sm:px-4 text-right font-mono tabular-nums text-emerald-700">
-                      {liveSummary.totalNetOutputMt.toFixed(4)}
-                    </td>
-                    <td className="hidden sm:table-cell py-2.5 px-5 font-mono font-normal text-slate-600">
-                      {liveSummary.totalPcs} pc × {liveSummary.perBilletNetFinishedKg.toFixed(2)} kg/pc (Net finished output)
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
 
-          {showEditor && (
-            <div className="px-3 sm:px-5 py-3 bg-slate-50 flex items-center justify-end gap-2 no-print">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsEditing(false);
-                  if (selectedId === 'new') {
-                    setSelectedId(shifts[0]?.id ?? null);
-                  }
-                }}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-                <span>{t(lang, 'Cancel', 'বাতিল')}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>
-                  {saving ? t(lang, 'Saving...', 'সেভ হচ্ছে...') : t(lang, 'Save Shift', 'শিফট সেভ করুন')}
-                </span>
-              </button>
-            </div>
-          )}
+            {showEditor && (
+              <div className="px-4 sm:px-6 py-3.5 bg-slate-50 flex items-center justify-end gap-2 no-print">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditing(false);
+                    if (selectedId === 'new') {
+                      setSelectedId(shifts[0]?.id ?? 'all');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'Cancel', 'বাতিল')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={saving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {saving ? t(lang, 'Saving...', 'সেভ হচ্ছে...') : t(lang, 'Save Shift', 'শিফট সেভ করুন')}
+                  </span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          <ReportCommentsSection
+            lang={lang}
+            storageKey={`rolling_shift_${activeShiftRecord?.id ?? 'draft'}`}
+            preparedBy={preparedBy}
+            defaultNote={draft.notes || ''}
+            reportTitle={t(
+              lang,
+              `Rolling Mill Shift Report (${draft.shiftDate} · ${draft.productSize})`,
+              `রোলিং মিল শিফট রিপোর্ট (${draft.shiftDate} · ${draft.productSize})`,
+            )}
+          />
         </div>
       )}
     </div>
