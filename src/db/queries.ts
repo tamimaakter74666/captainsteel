@@ -297,6 +297,7 @@ export async function listRollingShifts(): Promise<RollingShiftRecord[]> {
       slotDurationMin: s.slotDurationMin,
       chargeType: s.chargeType as ChargeType,
       initialBilletWeightKg: Number(s.initialBilletWeightKg),
+      billetFt: Number(s.billetFt ?? 5),
       hotBurningLossPct: Number(s.hotBurningLossPct),
       reheatBurningLossPct: Number(s.reheatBurningLossPct),
       headTailLossKg: Number(s.headTailLossKg),
@@ -313,6 +314,11 @@ export async function listRollingShifts(): Promise<RollingShiftRecord[]> {
           timeSlot: h.timeSlot,
           counterReading: h.counterReading,
           heatingType: h.heatingType as HeatingType,
+          billetFt: h.billetFt === null || h.billetFt === undefined ? null : Number(h.billetFt),
+          billetWeightKg:
+            h.billetWeightKg === null || h.billetWeightKg === undefined
+              ? null
+              : Number(h.billetWeightKg),
           notes: h.notes,
         })),
       ),
@@ -337,6 +343,7 @@ export interface UpsertRollingShiftInput {
   slotDurationMin: number;
   chargeType: ChargeType;
   initialBilletWeightKg: number;
+  billetFt: number;
   hotBurningLossPct: number;
   reheatBurningLossPct: number;
   headTailLossKg: number;
@@ -347,6 +354,8 @@ export interface UpsertRollingShiftInput {
     timeSlot: string;
     counterReading: number | null;
     heatingType: HeatingType;
+    billetFt?: number | null;
+    billetWeightKg?: number | null;
     notes?: string;
   }>;
   faultLogs: Array<{
@@ -375,6 +384,7 @@ export async function createRollingShift(
           slotDurationMin: input.slotDurationMin,
           chargeType: input.chargeType,
           initialBilletWeightKg: input.initialBilletWeightKg.toFixed(2),
+          billetFt: (input.billetFt ?? 5).toFixed(2),
           hotBurningLossPct: input.hotBurningLossPct.toFixed(3),
           reheatBurningLossPct: input.reheatBurningLossPct.toFixed(3),
           headTailLossKg: input.headTailLossKg.toFixed(2),
@@ -395,6 +405,16 @@ export async function createRollingShift(
             hourlyPcs: row.hourlyPcs,
             cumulativePcs: row.cumulativePcs,
             heatingType: row.heatingType,
+            billetFt:
+              row.billetFt !== null && row.billetFt !== undefined && Number.isFinite(row.billetFt)
+                ? row.billetFt.toFixed(2)
+                : null,
+            billetWeightKg:
+              row.billetWeightKg !== null &&
+              row.billetWeightKg !== undefined &&
+              Number.isFinite(row.billetWeightKg)
+                ? row.billetWeightKg.toFixed(2)
+                : null,
             notes: row.notes,
           })),
         );
@@ -451,6 +471,7 @@ export async function updateRollingShift(
           slotDurationMin: input.slotDurationMin,
           chargeType: input.chargeType,
           initialBilletWeightKg: input.initialBilletWeightKg.toFixed(2),
+          billetFt: (input.billetFt ?? 5).toFixed(2),
           hotBurningLossPct: input.hotBurningLossPct.toFixed(3),
           reheatBurningLossPct: input.reheatBurningLossPct.toFixed(3),
           headTailLossKg: input.headTailLossKg.toFixed(2),
@@ -473,6 +494,16 @@ export async function updateRollingShift(
             hourlyPcs: row.hourlyPcs,
             cumulativePcs: row.cumulativePcs,
             heatingType: row.heatingType,
+            billetFt:
+              row.billetFt !== null && row.billetFt !== undefined && Number.isFinite(row.billetFt)
+                ? row.billetFt.toFixed(2)
+                : null,
+            billetWeightKg:
+              row.billetWeightKg !== null &&
+              row.billetWeightKg !== undefined &&
+              Number.isFinite(row.billetWeightKg)
+                ? row.billetWeightKg.toFixed(2)
+                : null,
             notes: row.notes,
           })),
         );

@@ -80,6 +80,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
           slot_duration_min INTEGER NOT NULL DEFAULT 60,
           charge_type TEXT NOT NULL DEFAULT 'Both',
           initial_billet_weight_kg NUMERIC(10, 2) NOT NULL DEFAULT 120.00,
+          billet_ft NUMERIC(6, 2) NOT NULL DEFAULT 5.00,
           hot_burning_loss_pct NUMERIC(6, 3) NOT NULL DEFAULT 1.500,
           reheat_burning_loss_pct NUMERIC(6, 3) NOT NULL DEFAULT 3.000,
           head_tail_loss_kg NUMERIC(10, 2) NOT NULL DEFAULT 2.00,
@@ -100,8 +101,14 @@ export async function ensureDatabaseSchema(): Promise<void> {
           hourly_pcs INTEGER NOT NULL DEFAULT 0,
           cumulative_pcs INTEGER NOT NULL DEFAULT 0,
           heating_type TEXT NOT NULL DEFAULT 'Hot Charging',
+          billet_ft NUMERIC(6, 2),
+          billet_weight_kg NUMERIC(10, 2),
           notes TEXT NOT NULL DEFAULT ''
         );
+
+        ALTER TABLE rolling_shifts ADD COLUMN IF NOT EXISTS billet_ft NUMERIC(6, 2) NOT NULL DEFAULT 5.00;
+        ALTER TABLE rolling_hourly_logs ADD COLUMN IF NOT EXISTS billet_ft NUMERIC(6, 2);
+        ALTER TABLE rolling_hourly_logs ADD COLUMN IF NOT EXISTS billet_weight_kg NUMERIC(10, 2);
 
         CREATE TABLE IF NOT EXISTS rolling_fault_logs (
           id SERIAL PRIMARY KEY,

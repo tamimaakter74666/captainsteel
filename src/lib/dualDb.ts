@@ -73,6 +73,7 @@ function toRollingPayload(s: RollingShiftRecord): RollingShiftPayload {
     slotDurationMin: s.slotDurationMin,
     chargeType: s.chargeType,
     initialBilletWeightKg: s.initialBilletWeightKg,
+    billetFt: s.billetFt,
     hotBurningLossPct: s.hotBurningLossPct,
     reheatBurningLossPct: s.reheatBurningLossPct,
     headTailLossKg: s.headTailLossKg,

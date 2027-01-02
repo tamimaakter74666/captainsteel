@@ -161,6 +161,7 @@ function createEmptyShiftDraft(): Omit<
     slotDurationMin: 60,
     chargeType: 'Both',
     initialBilletWeightKg: 120,
+    billetFt: 5,
     hotBurningLossPct: 1.5,
     reheatBurningLossPct: 3.0,
     headTailLossKg: 2.0,
@@ -188,6 +189,7 @@ function toShiftDraft(shift: RollingShiftRecord) {
     slotDurationMin: shift.slotDurationMin,
     chargeType: shift.chargeType,
     initialBilletWeightKg: shift.initialBilletWeightKg,
+    billetFt: shift.billetFt ?? 5,
     hotBurningLossPct: shift.hotBurningLossPct,
     reheatBurningLossPct: shift.reheatBurningLossPct,
     headTailLossKg: shift.headTailLossKg,
@@ -223,10 +225,18 @@ export function RollingMillsView({
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [dateFilter, setDateFilter] = useState<string>('all');
+  const [startDateFilter, setStartDateFilter] = useState<string>('');
+  const [endDateFilter, setEndDateFilter] = useState<string>('');
   const [showParams, setShowParams] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
   const [showChart, setShowChart] = useState(true);
   const [mobileTab, setMobileTab] = useState<'hourly' | 'summary' | 'weights' | 'faults'>('hourly');
+  const [showPerHourBillet, setShowPerHourBillet] = useState(false);
+  const [showMixCalc, setShowMixCalc] = useState(false);
+  const [mixRows, setMixRows] = useState<Array<{ ft: string; kg: string; pcs: string }>>([
+    { ft: '5', kg: '120', pcs: '' },
+    { ft: '5.5', kg: '132', pcs: '' },
+  ]);
 
   const [draft, setDraft] = useState(() => createEmptyShiftDraft());
 
@@ -235,10 +245,14 @@ export function RollingMillsView({
     [shifts],
   );
 
-  const visibleShifts = useMemo(
-    () => (dateFilter === 'all' ? shifts : shifts.filter((s) => s.shiftDate === dateFilter)),
-    [shifts, dateFilter],
-  );
+  const visibleShifts = useMemo(() => {
+    return shifts.filter((s) => {
+      if (dateFilter !== 'all' && s.shiftDate !== dateFilter) return false;
+      if (startDateFilter && s.shiftDate < startDateFilter) return false;
+      if (endDateFilter && s.shiftDate > endDateFilter) return false;
+      return true;
+    });
+  }, [shifts, dateFilter, startDateFilter, endDateFilter]);
 
   const allAgg = useMemo(() => aggregateRollingShifts(visibleShifts), [visibleShifts]);
   const visibleShiftRows = useMemo(
@@ -355,6 +369,8 @@ export function RollingMillsView({
         timeSlot: row.timeSlot,
         counterReading: row.counterReading,
         heatingType: row.heatingType,
+        billetFt: row.billetFt ?? null,
+        billetWeightKg: row.billetWeightKg ?? null,
         notes: row.notes,
       })),
       faultLogs: draft.faultLogs.filter((f) => f.startTime.trim() && f.endTime.trim()),
@@ -482,7 +498,12 @@ export function RollingMillsView({
 
   const updateHourlyRow = (
     index: number,
-    patch: Partial<Pick<RollingHourlyLogItem, 'counterReading' | 'heatingType' | 'notes' | 'timeSlot'>>,
+    patch: Partial<
+      Pick<
+        RollingHourlyLogItem,
+        'counterReading' | 'heatingType' | 'billetFt' | 'billetWeightKg' | 'notes' | 'timeSlot'
+      >
+    >,
   ) => {
     setDraft((prev) => ({
       ...prev,
@@ -495,6 +516,112 @@ export function RollingMillsView({
           : row;
       }),
     }));
+  };
+
+  const selectDefaultBilletFt = (nextFt: number) => {
+    setDraft((prev) => {
+      const prevFt = prev.billetFt > 0 ? prev.billetFt : 5;
+      const kgPerFt = prev.initialBilletWeightKg > 0 ? prev.initialBilletWeightKg / prevFt : 24;
+      return {
+        ...prev,
+        billetFt: nextFt,
+        initialBilletWeightKg: Number((nextFt * kgPerFt).toFixed(2)),
+      };
+    });
+  };
+
+  const applyHourlyBilletFt = (index: number, rawVal: string) => {
+    const defaultFt = draft.billetFt > 0 ? draft.billetFt : 5;
+    const kgPerFt = draft.initialBilletWeightKg > 0 ? draft.initialBilletWeightKg / defaultFt : 24;
+    if (rawVal === 'default' || rawVal.trim() === '') {
+      updateHourlyRow(index, { billetFt: null, billetWeightKg: null });
+      return;
+    }
+    const nextFt = Number(rawVal);
+    if (!Number.isFinite(nextFt) || nextFt <= 0) {
+      updateHourlyRow(index, { billetFt: null, billetWeightKg: null });
+      return;
+    }
+    const estimatedKg = Number((nextFt * kgPerFt).toFixed(2));
+    updateHourlyRow(index, { billetFt: nextFt, billetWeightKg: estimatedKg });
+  };
+
+  const fillBilletDown = (startIndex: number) => {
+    setDraft((prev) => {
+      const src = prev.hourlyLogs[startIndex];
+      if (!src) return prev;
+      return {
+        ...prev,
+        hourlyLogs: prev.hourlyLogs.map((row, idx) =>
+          idx >= startIndex
+            ? {
+                ...row,
+                billetFt: src.billetFt ?? null,
+                billetWeightKg: src.billetWeightKg ?? null,
+              }
+            : row,
+        ),
+      };
+    });
+  };
+
+  const resetAllHourlyBillets = () => {
+    setDraft((prev) => ({
+      ...prev,
+      hourlyLogs: prev.hourlyLogs.map((row) => ({
+        ...row,
+        billetFt: null,
+        billetWeightKg: null,
+      })),
+    }));
+  };
+
+  const applyMixCalculator = () => {
+    const valid = mixRows
+      .map((r) => ({
+        ft: Number(r.ft) || 0,
+        kg: Number(r.kg) || 0,
+        pcs: Number(r.pcs) || 0,
+      }))
+      .filter((r) => r.kg > 0 && r.pcs > 0);
+    if (valid.length === 0) return;
+
+    const totalMixPcs = valid.reduce((sum, r) => sum + r.pcs, 0);
+    const totalMixKg = valid.reduce((sum, r) => sum + r.kg * r.pcs, 0);
+    const weightedAvgKg = Number((totalMixKg / totalMixPcs).toFixed(2));
+    const weightedAvgFt = Number(
+      (
+        valid.reduce((sum, r) => sum + (r.ft > 0 ? r.ft : draft.billetFt || 5) * r.pcs, 0) /
+        totalMixPcs
+      ).toFixed(2),
+    );
+    const mixNote = valid
+      .map((r) => `${r.pcs}pc@${r.ft > 0 ? `${r.ft}ft` : `${r.kg}kg`}`)
+      .join(' + ');
+
+    setDraft((prev) => ({
+      ...prev,
+      billetFt: weightedAvgFt,
+      initialBilletWeightKg: weightedAvgKg,
+      notes: prev.notes?.includes('Mix:')
+        ? prev.notes.replace(/Mix:[^|]*/i, `Mix: ${mixNote} `)
+        : prev.notes
+          ? `${prev.notes} | Mix: ${mixNote}`
+          : `Mix: ${mixNote}`,
+      hourlyLogs: prev.hourlyLogs.map((row) => ({
+        ...row,
+        billetFt: null,
+        billetWeightKg: null,
+      })),
+    }));
+    setShowMixCalc(false);
+    setNotice(
+      t(
+        lang,
+        `Applied mixed sizes (${mixNote}) → avg ${weightedAvgKg.toFixed(2)} kg/billet (${(totalMixKg / 1000).toFixed(3)} MT).`,
+        `মিশ্র সাইজ বসানো হয়েছে (${mixNote}) → গড় ${weightedAvgKg.toFixed(2)} কেজি/বিলেট (${(totalMixKg / 1000).toFixed(3)} MT)।`,
+      ),
+    );
   };
 
   const updateHourlyPcsCascade = (index: number, nextHourlyRaw: string) => {
@@ -1008,38 +1135,50 @@ export function RollingMillsView({
         {shifts.length > 0 && (
           <div className="px-4 sm:px-6 py-2.5 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center gap-2.5 no-print">
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-lg px-2 py-1">
+              <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2.5 py-1">
+                <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                  {t(lang, 'From', 'হতে')}
+                </span>
                 <input
                   type="date"
-                  value={dateFilter === 'all' ? '' : dateFilter}
+                  value={startDateFilter}
                   onChange={(e) => {
-                    const nextDate = e.target.value || 'all';
-                    setDateFilter(nextDate);
-                    setIsEditing(false);
-                    setConfirmDelete(false);
-                    if (nextDate === 'all') {
-                      setSelectedId('all');
-                    } else {
-                      const matches = shifts.filter((s) => s.shiftDate === nextDate);
-                      setSelectedId(matches.length === 1 ? matches[0].id : 'all');
-                    }
+                    setStartDateFilter(e.target.value);
+                    setDateFilter('all');
                   }}
-                  aria-label={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
-                  title={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
+                  aria-label={t(lang, 'Start date', 'শুরুর তারিখ')}
+                  title={t(lang, 'Start date', 'শুরুর তারিখ')}
                   className="text-xs font-mono font-semibold text-slate-900 bg-transparent focus:outline-none py-0.5 cursor-pointer"
                 />
-                {dateFilter !== 'all' && (
+                <span className="text-slate-400">→</span>
+                <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                  {t(lang, 'To', 'পর্যন্ত')}
+                </span>
+                <input
+                  type="date"
+                  value={endDateFilter}
+                  onChange={(e) => {
+                    setEndDateFilter(e.target.value);
+                    setDateFilter('all');
+                  }}
+                  aria-label={t(lang, 'End date', 'শেষ তারিখ')}
+                  title={t(lang, 'End date', 'শেষ তারিখ')}
+                  className="text-xs font-mono font-semibold text-slate-900 bg-transparent focus:outline-none py-0.5 cursor-pointer"
+                />
+                {(startDateFilter || endDateFilter || dateFilter !== 'all') && (
                   <button
                     type="button"
                     onClick={() => {
+                      setStartDateFilter('');
+                      setEndDateFilter('');
                       setDateFilter('all');
                       setIsEditing(false);
                       setConfirmDelete(false);
                       setSelectedId('all');
                     }}
-                    className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                    title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
-                    aria-label="Clear date filter"
+                    className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer ml-0.5"
+                    title={t(lang, 'Clear date range', 'তারিখ সীমা মুছুন')}
+                    aria-label="Clear date range"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1052,6 +1191,10 @@ export function RollingMillsView({
                 onChange={(e) => {
                   const nextDate = e.target.value;
                   setDateFilter(nextDate);
+                  if (nextDate !== 'all') {
+                    setStartDateFilter('');
+                    setEndDateFilter('');
+                  }
                   setIsEditing(false);
                   setConfirmDelete(false);
                   if (nextDate === 'all') {
@@ -1529,7 +1672,16 @@ export function RollingMillsView({
                     <span className="font-semibold text-sky-800">{draft.productSize}</span> ·{' '}
                     {draft.startTime}–{draft.endTime} (
                     {formatDurationHrsMin(liveSummary.totalDurationHrs * 60, lang)}) ·{' '}
-                    {draft.initialBilletWeightKg} kg/billet
+                    {liveSummary.hasMixedBilletSizes ? (
+                      <span className="font-semibold text-amber-800">
+                        {t(lang, 'Mixed billet sizes', 'মিশ্র বিলেট সাইজ')} (avg{' '}
+                        {liveSummary.perBilletInitialKg.toFixed(1)} kg)
+                      </span>
+                    ) : (
+                      <>
+                        {draft.billetFt ?? 5} ft · {draft.initialBilletWeightKg} kg/billet
+                      </>
+                    )}
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
                     {t(lang, 'Effective Burn Loss', 'গড় বার্নিং লস')}{' '}
@@ -1712,6 +1864,58 @@ export function RollingMillsView({
                     ) : (
                       <div className="text-sm font-mono tabular-nums font-medium text-slate-900">
                         {draft.initialBilletWeightKg.toFixed(2)} kg
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-medium text-slate-600">
+                        {t(lang, 'Billet Length (ft)', 'বিলেটের দৈর্ঘ্য (ফিট)')}
+                      </label>
+                      {showEditor && (
+                        <div className="flex items-center gap-1">
+                          {[5, 5.5, 6].map((ft) => (
+                            <button
+                              key={ft}
+                              type="button"
+                              onClick={() => selectDefaultBilletFt(ft)}
+                              className={`px-1.5 py-0.5 text-[10px] font-mono rounded border cursor-pointer ${
+                                draft.billetFt === ft
+                                  ? 'bg-sky-600 text-white border-sky-600'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {ft}ft
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {showEditor ? (
+                      <div className="space-y-1">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          max="100"
+                          value={draft.billetFt}
+                          onChange={(e) =>
+                            setDraft({ ...draft, billetFt: Number(e.target.value) || 0 })
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-sky-50/50 border border-sky-200 rounded-lg"
+                        />
+                        <p className="text-[10px] text-slate-500">
+                          {t(
+                            lang,
+                            'Clicking 5/5.5/6ft auto-scales weight (kg).',
+                            '৫ / ৫.৫ / ৬ ফিট চাপলে ওজন অটো হিসাব হবে।',
+                          )}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="text-sm font-mono tabular-nums font-medium text-slate-900">
+                        {(draft.billetFt ?? 5).toFixed(2)} ft
                       </div>
                     )}
                   </div>
@@ -2016,16 +2220,217 @@ export function RollingMillsView({
                     )}
                   </div>
                   {showEditor && (
-                    <button
-                      type="button"
-                      onClick={addHourlySlot}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg cursor-pointer whitespace-nowrap"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{t(lang, 'Add Slot', 'স্লট যোগ')}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMixCalc((v) => !v);
+                          if (!showMixCalc && liveSummary.totalPcs > 0) {
+                            const f1 = Number(mixRows[0]?.ft) || 5;
+                            const kg1 = Number(((draft.initialBilletWeightKg / (draft.billetFt || 5)) * f1).toFixed(2));
+                            setMixRows((prev) => [
+                              { ft: String(f1), kg: String(kg1 || 120), pcs: prev[0]?.pcs || '' },
+                              ...prev.slice(1),
+                            ]);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap transition-colors ${
+                          showMixCalc
+                            ? 'bg-amber-600 border-amber-600 text-white'
+                            : 'bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100'
+                        }`}
+                      >
+                        <span>{t(lang, 'Quick Mix Split', 'দ্রুত মিশ্র সাইজ')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowPerHourBillet((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer whitespace-nowrap transition-colors ${
+                          showPerHourBillet || liveSummary.hasMixedBilletSizes
+                            ? 'bg-slate-900 border-slate-900 text-white'
+                            : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span>
+                          {showPerHourBillet || liveSummary.hasMixedBilletSizes
+                            ? t(lang, 'Hide ft/kg Col', 'ft/kg লুকান')
+                            : t(lang, 'Per-Hour ft/kg', 'ঘণ্টাভিত্তিক ft/kg')}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={addHourlySlot}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{t(lang, 'Add Slot', 'স্লট যোগ')}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
+
+                {showEditor && showMixCalc && (
+                  <div className="px-4 sm:px-6 py-3 bg-amber-50/70 border-b border-amber-200 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-amber-950">
+                          {t(
+                            lang,
+                            'Quick Mixed Billet Calculator (Zero row-by-row typing)',
+                            'দ্রুত মিশ্র বিলেট হিসাব (প্রতি ঘণ্টায় আলাদা লেখার দরকার নেই)',
+                          )}
+                        </div>
+                        <p className="text-[11px] text-amber-800">
+                          {t(
+                            lang,
+                            'Just enter how many pcs of each size were rolled — we compute exact weighted average kg/billet.',
+                            'কোন সাইজের কত পিস হয়েছে লিখুন — আমরা অটো নিখুঁত গড় ওজন বসিয়ে দেব।',
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const defaultFt = draft.billetFt > 0 ? draft.billetFt : 5;
+                          const kgPerFt = draft.initialBilletWeightKg > 0 ? draft.initialBilletWeightKg / defaultFt : 24;
+                          setMixRows((prev) => [
+                            ...prev,
+                            { ft: '6', kg: String(Number((6 * kgPerFt).toFixed(2))), pcs: '' },
+                          ]);
+                        }}
+                        className="text-[11px] font-semibold text-amber-900 hover:underline cursor-pointer"
+                      >
+                        + {t(lang, 'Add size', 'সাইজ যোগ')}
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {mixRows.map((mRow, mIdx) => {
+                        const defaultFt = draft.billetFt > 0 ? draft.billetFt : 5;
+                        const kgPerFt = draft.initialBilletWeightKg > 0 ? draft.initialBilletWeightKg / defaultFt : 24;
+                        return (
+                          <div key={mIdx} className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                            <input
+                              type="number"
+                              step="0.1"
+                              placeholder="ft"
+                              value={mRow.ft}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                const ftNum = Number(val);
+                                setMixRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === mIdx
+                                      ? {
+                                          ...item,
+                                          ft: val,
+                                          kg:
+                                            Number.isFinite(ftNum) && ftNum > 0
+                                              ? String(Number((ftNum * kgPerFt).toFixed(2)))
+                                              : item.kg,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                              className="w-16 px-2 py-1 bg-white border border-amber-300 rounded-md text-right"
+                            />
+                            <span className="text-slate-500">ft</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              placeholder="kg"
+                              value={mRow.kg}
+                              onChange={(e) =>
+                                setMixRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === mIdx ? { ...item, kg: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="w-20 px-2 py-1 bg-white border border-amber-300 rounded-md text-right"
+                            />
+                            <span className="text-slate-500">kg ×</span>
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="Pcs"
+                              value={mRow.pcs}
+                              onChange={(e) =>
+                                setMixRows((prev) =>
+                                  prev.map((item, i) =>
+                                    i === mIdx ? { ...item, pcs: e.target.value } : item,
+                                  ),
+                                )
+                              }
+                              className="w-20 px-2 py-1 bg-white border border-amber-300 rounded-md text-right font-semibold"
+                            />
+                            <span className="text-slate-500">pc</span>
+                            {mixRows.length > 2 && (
+                              <button
+                                type="button"
+                                onClick={() => setMixRows((prev) => prev.filter((_, i) => i !== mIdx))}
+                                className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                aria-label="Remove size row"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="text-[11px] font-mono text-amber-900 tabular-nums">
+                        {(() => {
+                          const totalMixPcs = mixRows.reduce((s, r) => s + (Number(r.pcs) || 0), 0);
+                          const totalMixKg = mixRows.reduce(
+                            (s, r) => s + (Number(r.kg) || 0) * (Number(r.pcs) || 0),
+                            0,
+                          );
+                          if (totalMixPcs <= 0) {
+                            return t(lang, 'Enter pcs above to preview average.', 'গড় দেখতে উপরে পিস সংখ্যা লিখুন।');
+                          }
+                          return `${totalMixPcs} pc · ${(totalMixKg / 1000).toFixed(3)} MT · ${t(lang, 'Avg', 'গড়')} ${(totalMixKg / totalMixPcs).toFixed(2)} kg/billet`;
+                        })()}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowMixCalc(false)}
+                          className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          {t(lang, 'Cancel', 'বাতিল')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={applyMixCalculator}
+                          className="px-3 py-1 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-md cursor-pointer"
+                        >
+                          {t(lang, 'Apply to Shift', 'শিফটে বসান')}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {showEditor && (showPerHourBillet || liveSummary.hasMixedBilletSizes) && (
+                  <div className="px-4 sm:px-6 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-600">
+                      {t(
+                        lang,
+                        'Tip: Change the hour where size switched and click ↓ to copy to all hours below.',
+                        'টিপস: যে ঘণ্টা থেকে সাইজ বদলেছে সেখানে বসিয়ে ↓ চাপলে নিচের সব ঘণ্টায় এক ক্লিকে বসে যাবে।',
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={resetAllHourlyBillets}
+                      className="text-sky-700 hover:underline font-semibold cursor-pointer"
+                    >
+                      {t(lang, 'Reset all to shift default', 'সবগুলো ডিফল্টে ফেরান')}
+                    </button>
+                  </div>
+                )}
 
                 <div className="overflow-x-auto custom-scrollbar">
                   <table className="w-full text-left border-collapse text-xs">
@@ -2050,6 +2455,11 @@ export function RollingMillsView({
                         <th className="py-2.5 px-2.5 sm:px-3 font-semibold">
                           {t(lang, 'Charge Type', 'চার্জ')}
                         </th>
+                        {(showPerHourBillet || liveSummary.hasMixedBilletSizes) && (
+                          <th className="py-2.5 px-2.5 sm:px-3 font-semibold whitespace-nowrap">
+                            {t(lang, 'Billet (ft / kg)', 'বিলেট (ফিট / কেজি)')}
+                          </th>
+                        )}
                         <th
                           className={`${
                             showEditor ? '' : 'hidden md:table-cell '
@@ -2165,6 +2575,96 @@ export function RollingMillsView({
                               </span>
                             )}
                           </td>
+                          {(showPerHourBillet || liveSummary.hasMixedBilletSizes) && (
+                            <td className="py-2 px-2.5 sm:px-3 whitespace-nowrap font-mono tabular-nums">
+                              {showEditor ? (
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min="0"
+                                    max="100"
+                                    list="rolling-billet-ft-presets"
+                                    placeholder={String(draft.billetFt ?? 5)}
+                                    value={
+                                      draft.hourlyLogs[idx]?.billetFt === null ||
+                                      draft.hourlyLogs[idx]?.billetFt === undefined
+                                        ? ''
+                                        : draft.hourlyLogs[idx].billetFt
+                                    }
+                                    onChange={(e) => applyHourlyBilletFt(idx, e.target.value)}
+                                    title={t(
+                                      lang,
+                                      'Billet length in ft (blank uses shift default)',
+                                      'বিলেটের দৈর্ঘ্য (ফিট); খালি রাখলে শিফটের ডিফল্ট হিসাব হবে',
+                                    )}
+                                    className="w-12 px-1 py-1 text-right text-xs font-mono bg-amber-50/50 border border-amber-200 rounded-md focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                                  />
+                                  <span className="text-[10px] text-slate-400">ft</span>
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min="1"
+                                    max="5000"
+                                    placeholder={String(draft.initialBilletWeightKg)}
+                                    value={
+                                      draft.hourlyLogs[idx]?.billetWeightKg === null ||
+                                      draft.hourlyLogs[idx]?.billetWeightKg === undefined
+                                        ? ''
+                                        : draft.hourlyLogs[idx].billetWeightKg
+                                    }
+                                    onChange={(e) => {
+                                      const v = e.target.value;
+                                      updateHourlyRow(idx, {
+                                        billetWeightKg: v === '' ? null : Number(v),
+                                      });
+                                    }}
+                                    title={t(
+                                      lang,
+                                      'Billet weight in kg (auto-suggested from ft, editable)',
+                                      'প্রতি বিলেটের ওজন (কেজি); ফিট থেকে অটো হিসাব, বদলানো যাবে',
+                                    )}
+                                    className="w-14 px-1 py-1 text-right text-xs font-mono bg-amber-50/50 border border-amber-200 rounded-md focus:outline-none focus:ring-2 focus:ring-amber-500/20"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => fillBilletDown(idx)}
+                                    title={t(
+                                      lang,
+                                      'Copy this size to all hours below',
+                                      'এই সাইজ নিচের সব ঘণ্টায় কপি করুন',
+                                    )}
+                                    className="px-1.5 py-1 text-[11px] font-bold bg-slate-100 hover:bg-amber-100 text-slate-700 hover:text-amber-900 border border-slate-200 rounded-md cursor-pointer"
+                                  >
+                                    ↓
+                                  </button>
+                                </div>
+                              ) : (
+                                <span
+                                  className={
+                                    row.billetFt !== null &&
+                                    row.billetFt !== undefined &&
+                                    row.billetFt !== (draft.billetFt ?? 5)
+                                      ? 'font-semibold text-amber-800'
+                                      : 'text-slate-600'
+                                  }
+                                >
+                                  {row.billetFt ?? draft.billetFt ?? 5}ft ·{' '}
+                                  {row.billetWeightKg ??
+                                    (row.billetFt
+                                      ? Number(
+                                          (
+                                            row.billetFt *
+                                            (draft.initialBilletWeightKg /
+                                              (draft.billetFt > 0 ? draft.billetFt : 5))
+                                          ).toFixed(1),
+                                        )
+                                      : draft.initialBilletWeightKg)}
+                                  kg
+                                </span>
+                              )}
+                            </td>
+                          )}
                           <td
                             className={`${
                               showEditor ? '' : 'hidden md:table-cell '
@@ -2206,6 +2706,17 @@ export function RollingMillsView({
                         <td className="py-2.5 px-2.5 sm:px-3 text-xs font-normal text-slate-600">
                           {liveSummary.activeIntervals} {t(lang, 'readings', 'রিডিং')}
                         </td>
+                        {(showPerHourBillet || liveSummary.hasMixedBilletSizes) && (
+                          <td className="py-2.5 px-2.5 sm:px-3 text-xs font-mono font-normal text-slate-600 whitespace-nowrap">
+                            {liveSummary.hasMixedBilletSizes
+                              ? t(
+                                  lang,
+                                  `Avg ${liveSummary.perBilletInitialKg.toFixed(1)}kg`,
+                                  `গড় ${liveSummary.perBilletInitialKg.toFixed(1)}কেজি`,
+                                )
+                              : `${draft.billetFt ?? 5}ft · ${draft.initialBilletWeightKg}kg`}
+                          </td>
+                        )}
                         <td
                           className={`${
                             showEditor ? '' : 'hidden md:table-cell '
@@ -2216,6 +2727,11 @@ export function RollingMillsView({
                       </tr>
                     </tfoot>
                   </table>
+                  <datalist id="rolling-billet-ft-presets">
+                    <option value="5" />
+                    <option value="5.5" />
+                    <option value="6" />
+                  </datalist>
                 </div>
               </div>
 
@@ -2343,20 +2859,52 @@ export function RollingMillsView({
                   }`}
                 >
                   <h3 className="text-sm font-bold text-slate-900 mb-3">
-                    {t(
-                      lang,
-                      'Per-Billet Weight & Loss (5-foot)',
-                      'প্রতি বিলেট ওজন ও লস হিসাব (৫-ফুট)',
-                    )}
+                    {liveSummary.hasMixedBilletSizes
+                      ? t(
+                          lang,
+                          'Per-Billet Weight & Loss (Mixed Avg)',
+                          'প্রতি বিলেট ওজন ও লস হিসাব (মিশ্র সাইজ গড়)',
+                        )
+                      : t(
+                          lang,
+                          `Per-Billet Weight & Loss (${draft.billetFt ?? 5}-foot)`,
+                          `প্রতি বিলেট ওজন ও লস হিসাব (${draft.billetFt ?? 5}-ফুট)`,
+                        )}
                   </h3>
+                  {liveSummary.hasMixedBilletSizes && (
+                    <div className="mb-3 border border-amber-200 bg-amber-50/50 rounded-lg p-2.5 text-xs">
+                      <div className="font-semibold text-amber-900 mb-1.5">
+                        {t(lang, 'Billet Size Breakdown', 'বিলেট সাইজভিত্তিক হিসাব')}
+                      </div>
+                      <div className="space-y-1 font-mono tabular-nums">
+                        {liveSummary.billetSizeBreakdown.map((item) => (
+                          <div
+                            key={`${item.billetFt}-${item.billetWeightKg}`}
+                            className="flex items-center justify-between gap-2 text-slate-800"
+                          >
+                            <span>
+                              {item.billetFt} ft × {item.billetWeightKg} kg
+                            </span>
+                            <span className="font-semibold">
+                              {item.pcs} pc ({(item.inputKg / 1000).toFixed(3)} MT)
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <dl className="divide-y divide-slate-100 text-xs">
                     <div className="py-2 flex justify-between gap-3">
                       <div>
                         <dt className="text-slate-700 font-medium">
-                          {t(lang, 'Initial Billet Weight', 'প্রাথমিক বিলেট ওজন')}
+                          {liveSummary.hasMixedBilletSizes
+                            ? t(lang, 'Weighted Avg Billet Weight', 'গড় প্রাথমিক বিলেট ওজন')
+                            : t(lang, 'Initial Billet Weight', 'প্রাথমিক বিলেট ওজন')}
                         </dt>
                         <div className="text-[11px] text-slate-500">
-                          {t(lang, 'Standard input weight', 'স্ট্যান্ডার্ড বিলেট ওজন')}
+                          {liveSummary.hasMixedBilletSizes
+                            ? t(lang, 'Calculated from mixed slots', 'মিশ্র সাইজ স্লট থেকে হিসাবকৃত')
+                            : t(lang, 'Standard input weight', 'স্ট্যান্ডার্ড বিলেট ওজন')}
                         </div>
                       </div>
                       <dd className="font-mono tabular-nums text-slate-900 font-semibold whitespace-nowrap">

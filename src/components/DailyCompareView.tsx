@@ -25,7 +25,7 @@ interface DailyCompareViewProps {
   onSelectDateInMain?: (date: string) => void;
 }
 
-type ComparePreset = 'all' | '7d' | '30d';
+type ComparePreset = 'all' | '7d' | '10d' | '30d';
 
 interface CompareTooltipPayload {
   name?: string;
@@ -99,6 +99,8 @@ export function DailyCompareView({
 }: DailyCompareViewProps) {
   const [mobileView, setMobileView] = useState<'table' | 'chart'>('table');
   const [dateFilter, setDateFilter] = useState<string>('all');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
   const [preset, setPreset] = useState<ComparePreset>('all');
   const [chartType, setChartType] = useState<'bar' | 'variance'>('bar');
 
@@ -150,11 +152,21 @@ export function DailyCompareView({
   const uniqueDates = useMemo(() => allRows.map((r) => r.date).reverse(), [allRows]);
 
   const allowedDates = useMemo(() => {
+    if (startDate || endDate) {
+      const set = new Set<string>();
+      uniqueDates.forEach((d) => {
+        if (startDate && d < startDate) return;
+        if (endDate && d > endDate) return;
+        set.add(d);
+      });
+      return set;
+    }
     if (dateFilter !== 'all') return new Set([dateFilter]);
     if (preset === '7d') return new Set(uniqueDates.slice(0, 7));
+    if (preset === '10d') return new Set(uniqueDates.slice(0, 10));
     if (preset === '30d') return new Set(uniqueDates.slice(0, 30));
     return null;
-  }, [dateFilter, preset, uniqueDates]);
+  }, [dateFilter, startDate, endDate, preset, uniqueDates]);
 
   const rows = useMemo(
     () => (allowedDates ? allRows.filter((r) => allowedDates.has(r.date)) : allRows),
@@ -247,10 +259,11 @@ export function DailyCompareView({
               [
                 ['all', t(lang, 'All', 'সব')],
                 ['7d', t(lang, '7D', '৭ দিন')],
+                ['10d', t(lang, '10D', '১০ দিন')],
                 ['30d', t(lang, '30D', '৩০ দিন')],
               ] as const
             ).map(([key, label]) => {
-              const active = dateFilter === 'all' && preset === key;
+              const active = !startDate && !endDate && dateFilter === 'all' && preset === key;
               return (
                 <button
                   key={key}
@@ -258,6 +271,8 @@ export function DailyCompareView({
                   onClick={() => {
                     setPreset(key);
                     setDateFilter('all');
+                    setStartDate('');
+                    setEndDate('');
                   }}
                   className={`px-2.5 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     active
@@ -271,22 +286,47 @@ export function DailyCompareView({
             })}
           </div>
 
-          <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-lg px-2 py-1">
+          {/* Custom Date Range Picker: From Date to To Date */}
+          <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2.5 py-1">
+            <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+              {t(lang, 'From', 'হতে')}
+            </span>
             <input
               type="date"
-              value={dateFilter === 'all' ? '' : dateFilter}
-              onChange={(e) => setDateFilter(e.target.value || 'all')}
-              aria-label={t(lang, 'Search by date', 'তারিখ দিয়ে খুঁজুন')}
-              title={t(lang, 'Search by date', 'তারিখ দিয়ে খুঁজুন')}
+              value={startDate}
+              onChange={(e) => {
+                setStartDate(e.target.value);
+                setDateFilter('all');
+              }}
+              aria-label={t(lang, 'Start date', 'শুরুর তারিখ')}
+              title={t(lang, 'Start date', 'শুরুর তারিখ')}
               className="text-xs font-mono font-semibold text-slate-900 bg-transparent focus:outline-none py-0.5 cursor-pointer"
             />
-            {dateFilter !== 'all' && (
+            <span className="text-slate-400">→</span>
+            <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+              {t(lang, 'To', 'পর্যন্ত')}
+            </span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => {
+                setEndDate(e.target.value);
+                setDateFilter('all');
+              }}
+              aria-label={t(lang, 'End date', 'শেষ তারিখ')}
+              title={t(lang, 'End date', 'শেষ তারিখ')}
+              className="text-xs font-mono font-semibold text-slate-900 bg-transparent focus:outline-none py-0.5 cursor-pointer"
+            />
+            {(startDate || endDate) && (
               <button
                 type="button"
-                onClick={() => setDateFilter('all')}
-                className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
-                aria-label="Clear date filter"
+                onClick={() => {
+                  setStartDate('');
+                  setEndDate('');
+                }}
+                className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer ml-0.5"
+                title={t(lang, 'Clear date range', 'তারিখ সীমা মুছুন')}
+                aria-label="Clear date range"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -295,7 +335,15 @@ export function DailyCompareView({
 
           <select
             value={uniqueDates.includes(dateFilter) ? dateFilter : 'all'}
-            onChange={(e) => setDateFilter(e.target.value)}
+            onChange={(e) => {
+              const nextDate = e.target.value;
+              setDateFilter(nextDate);
+              if (nextDate !== 'all') {
+                setStartDate('');
+                setEndDate('');
+                setPreset('all');
+              }
+            }}
             aria-label="Filter comparison by date"
             className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none"
           >

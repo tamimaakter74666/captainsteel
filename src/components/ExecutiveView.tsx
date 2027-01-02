@@ -43,7 +43,7 @@ import { getShiftLabel, t } from '../lib/i18n.ts';
 import { exportRollingShiftCsv, exportSteelHeatsCsv } from '../lib/csvExport.ts';
 import { ReportCommentsSection, ReportPrintHeader, triggerReportPrint } from './ReportPrintLayout.tsx';
 
-type RangePreset = 'all' | 'latest' | '7d' | '30d';
+type RangePreset = 'all' | 'latest' | '7d' | '10d' | '30d';
 type ChartMode = 'output' | 'variance' | 'energy';
 
 interface ExecutiveViewProps {
@@ -154,6 +154,8 @@ export function ExecutiveView({
 }: ExecutiveViewProps) {
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [rangePreset, setRangePreset] = useState<RangePreset>('all');
+  const [startDate, setStartDate] = useState<string>('');
+  const [endDate, setEndDate] = useState<string>('');
   const [chartMode, setChartMode] = useState<ChartMode>('output');
   const [searchQuery, setSearchQuery] = useState('');
   const [mobileSection, setMobileSection] = useState<'summary' | 'chart' | 'steel' | 'rolling'>(
@@ -168,8 +170,17 @@ export function ExecutiveView({
     return Array.from(set).sort().reverse();
   }, [rollingShifts, steelHeats]);
 
-  // Active date window derived from selectedDate (takes precedence) or rangePreset
+  // Active date window derived from selectedDate, startDate/endDate, or rangePreset
   const allowedDateSet = useMemo(() => {
+    if (startDate || endDate) {
+      const set = new Set<string>();
+      uniqueDates.forEach((d) => {
+        if (startDate && d < startDate) return;
+        if (endDate && d > endDate) return;
+        set.add(d);
+      });
+      return set;
+    }
     if (selectedDate !== 'all') {
       return new Set([selectedDate]);
     }
@@ -179,20 +190,27 @@ export function ExecutiveView({
     if (rangePreset === '7d') {
       return new Set(uniqueDates.slice(0, 7));
     }
+    if (rangePreset === '10d') {
+      return new Set(uniqueDates.slice(0, 10));
+    }
     if (rangePreset === '30d') {
       return new Set(uniqueDates.slice(0, 30));
     }
     return null; // all
-  }, [selectedDate, rangePreset, uniqueDates]);
+  }, [selectedDate, startDate, endDate, rangePreset, uniqueDates]);
 
   const effectivePreset: RangePreset | 'custom' =
-    selectedDate !== 'all'
-      ? selectedDate === uniqueDates[0] && rangePreset === 'latest'
-        ? 'latest'
-        : 'custom'
-      : rangePreset;
+    startDate || endDate
+      ? 'custom'
+      : selectedDate !== 'all'
+        ? selectedDate === uniqueDates[0] && rangePreset === 'latest'
+          ? 'latest'
+          : 'custom'
+        : rangePreset;
 
   const handleSelectPreset = (preset: RangePreset) => {
+    setStartDate('');
+    setEndDate('');
     setRangePreset(preset);
     if (preset === 'latest' && uniqueDates.length > 0) {
       onSelectedDateChange(uniqueDates[0]);
@@ -202,11 +220,8 @@ export function ExecutiveView({
   };
 
   const handleDateChange = (nextDate: string) => {
-    if (nextDate === 'all') {
-      setRangePreset('all');
-    } else {
-      setRangePreset('all');
-    }
+    setStartDate('');
+    setEndDate('');
     onSelectedDateChange(nextDate);
   };
 
@@ -528,6 +543,7 @@ export function ExecutiveView({
                   ['all', t(lang, 'All', 'সব')],
                   ['latest', t(lang, 'Latest', 'সর্বশেষ')],
                   ['7d', t(lang, '7D', '৭ দিন')],
+                  ['10d', t(lang, '10D', '১০ দিন')],
                   ['30d', t(lang, '30D', '৩০ দিন')],
                 ] as const
               ).map(([key, label]) => {
@@ -549,23 +565,47 @@ export function ExecutiveView({
               })}
             </div>
 
-            {/* Direct calendar picker */}
-            <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-lg px-2 py-1">
+            {/* Custom Date Range Picker: From Date to To Date */}
+            <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2.5 py-1">
+              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                {t(lang, 'From', 'হতে')}
+              </span>
               <input
                 type="date"
-                value={selectedDate === 'all' ? '' : selectedDate}
-                onChange={(e) => handleDateChange(e.target.value || 'all')}
-                aria-label={t(lang, 'Select date', 'তারিখ নির্বাচন করুন')}
-                title={t(lang, 'Select date', 'তারিখ নির্বাচন করুন')}
+                value={startDate}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  onSelectedDateChange('all');
+                }}
+                aria-label={t(lang, 'Start date', 'শুরুর তারিখ')}
+                title={t(lang, 'Start date', 'শুরুর তারিখ')}
                 className="bg-transparent text-slate-900 text-xs font-mono font-semibold focus:outline-none py-0.5 cursor-pointer"
               />
-              {selectedDate !== 'all' && (
+              <span className="text-slate-400">→</span>
+              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                {t(lang, 'To', 'পর্যন্ত')}
+              </span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  onSelectedDateChange('all');
+                }}
+                aria-label={t(lang, 'End date', 'শেষ তারিখ')}
+                title={t(lang, 'End date', 'শেষ তারিখ')}
+                className="bg-transparent text-slate-900 text-xs font-mono font-semibold focus:outline-none py-0.5 cursor-pointer"
+              />
+              {(startDate || endDate) && (
                 <button
                   type="button"
-                  onClick={() => handleSelectPreset('all')}
-                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
-                  aria-label="Clear date filter"
+                  onClick={() => {
+                    setStartDate('');
+                    setEndDate('');
+                  }}
+                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer ml-0.5"
+                  title={t(lang, 'Clear date range', 'তারিখ সীমা মুছুন')}
+                  aria-label="Clear date range"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>

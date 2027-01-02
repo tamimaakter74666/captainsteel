@@ -88,6 +88,8 @@ interface HeatFormState {
   malLossKg: number;
   ladleReturnKg: number;
   loadKw: number;
+  netWeightMode: boolean;
+  netWeightTon: string;
   notes: string;
   supervisor: string;
 }
@@ -196,6 +198,8 @@ function emptyHeatForm(): HeatFormState {
     malLossKg: 0,
     ladleReturnKg: 0,
     loadKw: 0,
+    netWeightMode: false,
+    netWeightTon: '',
     notes: '',
     supervisor: '',
   };
@@ -217,6 +221,10 @@ export function SteelMillsView({
 }: SteelMillsViewProps) {
   const [shiftFilter, setShiftFilter] = useState<'all' | ShiftName>('all');
   const [dateFilter, setDateFilter] = useState<string>('all');
+  const [startDateFilter, setStartDateFilter] = useState<string>('');
+  const [endDateFilter, setEndDateFilter] = useState<string>('');
+  const [directEntryMode, setDirectEntryMode] = useState(false);
+  const [directTotalTon, setDirectTotalTon] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllColumns, setShowAllColumns] = useState(false);
   const [showChart, setShowChart] = useState(true);
@@ -263,6 +271,8 @@ export function SteelMillsView({
     return heats
       .filter((h) => {
         if (dateFilter !== 'all' && h.heatDate !== dateFilter) return false;
+        if (startDateFilter && h.heatDate < startDateFilter) return false;
+        if (endDateFilter && h.heatDate > endDateFilter) return false;
         if (shiftFilter !== 'all' && h.shiftName !== shiftFilter) return false;
         if (!q) return true;
         return (
@@ -281,7 +291,7 @@ export function SteelMillsView({
           Number(a.heatNumber) - Number(b.heatNumber) ||
           a.id - b.id,
       );
-  }, [heats, dateFilter, shiftFilter, searchQuery]);
+  }, [heats, dateFilter, startDateFilter, endDateFilter, shiftFilter, searchQuery]);
 
   const dayGroups = useMemo(() => {
     const byDate = new Map<string, SteelHeatRecord[]>();
@@ -480,6 +490,8 @@ export function SteelMillsView({
       malLossKg: heat.malLossKg ?? 0,
       ladleReturnKg: heat.ladleReturnKg ?? 0,
       loadKw: heat.loadKw ?? 0,
+      netWeightMode: false,
+      netWeightTon: '',
       notes: heat.notes,
       supervisor: heat.supervisor ?? '',
     });
@@ -1029,22 +1041,47 @@ export function SteelMillsView({
               ))}
             </div>
 
-            <div className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded-lg px-2 py-1">
+            <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-lg px-2 py-1">
+              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                {t(lang, 'From', 'হতে')}
+              </span>
               <input
                 type="date"
-                value={dateFilter === 'all' ? '' : dateFilter}
-                onChange={(e) => setDateFilter(e.target.value || 'all')}
-                aria-label={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
-                title={t(lang, 'Filter by date', 'তারিখ দিয়ে খুঁজুন')}
+                value={startDateFilter}
+                onChange={(e) => {
+                  setStartDateFilter(e.target.value);
+                  setDateFilter('all');
+                }}
+                aria-label={t(lang, 'Start date filter', 'শুরুর তারিখ')}
+                title={t(lang, 'Start date filter', 'শুরুর তারিখ')}
                 className="text-xs font-mono font-semibold text-slate-800 bg-transparent focus:outline-none py-0.5 cursor-pointer"
               />
-              {dateFilter !== 'all' && (
+              <span className="text-slate-400">→</span>
+              <span className="text-[11px] font-semibold text-slate-500 whitespace-nowrap">
+                {t(lang, 'To', 'পর্যন্ত')}
+              </span>
+              <input
+                type="date"
+                value={endDateFilter}
+                onChange={(e) => {
+                  setEndDateFilter(e.target.value);
+                  setDateFilter('all');
+                }}
+                aria-label={t(lang, 'End date filter', 'শেষ তারিখ')}
+                title={t(lang, 'End date filter', 'শেষ তারিখ')}
+                className="text-xs font-mono font-semibold text-slate-800 bg-transparent focus:outline-none py-0.5 cursor-pointer"
+              />
+              {(startDateFilter || endDateFilter || dateFilter !== 'all') && (
                 <button
                   type="button"
-                  onClick={() => setDateFilter('all')}
-                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-                  title={t(lang, 'Clear date filter', 'তারিখ ফিল্টার মুছুন')}
-                  aria-label="Clear date filter"
+                  onClick={() => {
+                    setStartDateFilter('');
+                    setEndDateFilter('');
+                    setDateFilter('all');
+                  }}
+                  className="p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer ml-1"
+                  title={t(lang, 'Clear date range filter', 'তারিখ সীমা মুছুন')}
+                  aria-label="Clear date range filter"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1053,7 +1090,13 @@ export function SteelMillsView({
 
             <select
               value={uniqueDates.includes(dateFilter) ? dateFilter : 'all'}
-              onChange={(e) => setDateFilter(e.target.value)}
+              onChange={(e) => {
+                setDateFilter(e.target.value);
+                if (e.target.value !== 'all') {
+                  setStartDateFilter('');
+                  setEndDateFilter('');
+                }
+              }}
               aria-label="Filter heats by recorded date"
               className="px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 rounded-lg focus:outline-none"
             >
@@ -2123,9 +2166,123 @@ export function SteelMillsView({
 
               {/* Group 2: Production & Billet Details */}
               <div className="space-y-3">
-                <h3 className="text-xs font-bold text-amber-900 pb-1.5 border-b border-slate-200">
-                  {t(lang, '2. Production Weight & Billets', '২. উৎপাদন ওজন ও বিলেট')}
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                  <h3 className="text-xs font-bold text-amber-900">
+                    {t(lang, '2. Production Weight & Billets', '২. উৎপাদন ওজন ও বিলেট')}
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDirectEntryMode((prev) => !prev)}
+                      className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                        directEntryMode
+                          ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-xs'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {directEntryMode
+                        ? t(lang, '✓ Direct Ton Mode', '✓ ডাইরেক্ট টন মোড')
+                        : t(lang, '+ Direct Total Ton', '+ ডাইরেক্ট মোট টন লিখুন')}
+                    </button>
+                  </div>
+                </div>
+
+                {directEntryMode ? (
+                  <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl space-y-2">
+                    <label className="block text-xs font-bold text-amber-900">
+                      {t(lang, 'Direct Total Production (Metric Tons)', 'সরাসরি মোট উৎপাদন (মেট্রিক টন)')}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.1"
+                        placeholder="15.500"
+                        value={directTotalTon}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDirectTotalTon(val);
+                          const parsed = parseFloat(val);
+                          if (!isNaN(parsed) && parsed > 0) {
+                            setForm((prev) => ({
+                              ...prev,
+                              totalWeightKg: Math.round(parsed * 1000),
+                            }));
+                          }
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono font-bold tabular-nums text-slate-900 bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      />
+                      <span className="text-xs font-bold text-amber-900 whitespace-nowrap">MT</span>
+                    </div>
+                    <p className="text-[11px] text-amber-800">
+                      {t(
+                        lang,
+                        'Enter total Metric Tons directly (e.g. 15.250 MT). Billet pcs and loss formulas adjust automatically.',
+                        'সরাসরি মেট্রিক টন লিখুন (যেমন: ১৫.২৫০ টন)। বিলেট পিস ও লস স্বয়ংক্রিয়ভাবে হিসাব হবে।',
+                      )}
+                    </p>
+                  </div>
+                ) : form.netWeightMode ? (
+                  <div className="p-3 bg-emerald-50/70 border border-emerald-200 rounded-xl space-y-2">
+                    <label className="block text-xs font-bold text-emerald-900">
+                      {t(lang, 'Direct Net Finished Weight (Metric Tons)', 'সরাসরি নিট ফিনিশড ওজন (মেট্রিক টন)')}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.1"
+                        placeholder="14.500"
+                        value={form.netWeightTon}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setForm((prev) => {
+                            const lossP = Number(prev.burningLossPct) || 1.5;
+                            const netT = parseFloat(val);
+                            let grossKg = prev.totalWeightKg;
+                            if (!isNaN(netT) && netT > 0) {
+                              grossKg = Math.round((netT * 1000) / (1 - lossP / 100));
+                            }
+                            return { ...prev, netWeightTon: val, totalWeightKg: grossKg };
+                          });
+                        }}
+                        className="w-full px-3 py-2 text-sm font-mono font-bold tabular-nums text-slate-900 bg-white border border-emerald-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      <span className="text-xs font-bold text-emerald-900 whitespace-nowrap">MT Net</span>
+                    </div>
+                    <p className="text-[11px] text-emerald-800">
+                      {t(
+                        lang,
+                        'Enter net finished weight (MT). Gross production is automatically calculated using the burning loss percentage.',
+                        'নিট ফিনিশড ওজন (মেট্রিক টন) লিখুন। বার্নিং লস পার্সেন্টেজ অনুযায়ী গ্রস উৎপাদন স্বয়ংক্রিয়ভাবে হিসাব হবে।',
+                      )}
+                    </p>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForm((prev) => ({ ...prev, netWeightMode: !prev.netWeightMode }));
+                      if (!form.netWeightMode) {
+                        setDirectEntryMode(false);
+                        const metrics = calculateSteelHeat(form);
+                        setForm((prev) => ({ ...prev, netWeightMode: true, netWeightTon: metrics.netWeightMt.toFixed(3) }));
+                      }
+                    }}
+                    className={`px-2 py-0.5 text-[11px] font-semibold rounded border transition-colors cursor-pointer ${
+                      form.netWeightMode
+                        ? 'bg-emerald-600 border-emerald-700 text-white shadow-xs'
+                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {form.netWeightMode
+                      ? t(lang, '✓ Net Weight Mode', '✓ নিট ওজন মোড')
+                      : t(lang, '+ Direct Net Weight (MT)', '+ সরাসরি নিট ওজন (MT) লিখুন')}
+                  </button>
+                </div>
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -2137,9 +2294,11 @@ export function SteelMillsView({
                       min={1}
                       step="0.01"
                       value={form.totalWeightKg}
-                      onChange={(e) =>
-                        setForm({ ...form, totalWeightKg: Number(e.target.value) || 0 })
-                      }
+                      onChange={(e) => {
+                        const kg = Number(e.target.value) || 0;
+                        setForm({ ...form, totalWeightKg: kg });
+                        setDirectTotalTon((kg / 1000).toFixed(3));
+                      }}
                       className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums text-right border border-slate-300 rounded-lg bg-sky-50/40"
                     />
                   </div>

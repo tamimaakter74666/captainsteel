@@ -165,6 +165,7 @@ export interface RollingShiftPayload {
   slotDurationMin: number;
   chargeType: ChargeType;
   initialBilletWeightKg: number;
+  billetFt?: number;
   hotBurningLossPct: number;
   reheatBurningLossPct: number;
   headTailLossKg: number;
@@ -175,6 +176,8 @@ export interface RollingShiftPayload {
     timeSlot: string;
     counterReading: number | null;
     heatingType: HeatingType;
+    billetFt?: number | null;
+    billetWeightKg?: number | null;
     notes?: string;
   }>;
   faultLogs: Array<{
@@ -220,6 +223,17 @@ export function sanitizeRollingPayload(input: RollingShiftPayload, recordId: num
           ? null
           : clampInt(h.counterReading, 0, 100000, 0),
       heatingType: h.heatingType === 'Reheat (বাত্তি)' ? 'Reheat (বাত্তি)' : 'Hot Charging',
+      billetFt:
+        h.billetFt === null || h.billetFt === undefined || !Number.isFinite(Number(h.billetFt)) || Number(h.billetFt) <= 0
+          ? null
+          : clampNumber(h.billetFt, 0, 100, 5),
+      billetWeightKg:
+        h.billetWeightKg === null ||
+        h.billetWeightKg === undefined ||
+        !Number.isFinite(Number(h.billetWeightKg)) ||
+        Number(h.billetWeightKg) <= 0
+          ? null
+          : clampNumber(h.billetWeightKg, 1, 5000, 120),
       notes: clampString(h.notes, 300, ''),
     })),
   );
@@ -243,6 +257,7 @@ export function sanitizeRollingPayload(input: RollingShiftPayload, recordId: num
     slotDurationMin: clampInt(input.slotDurationMin, 15, 1440, 60),
     chargeType: safeChargeType(input.chargeType),
     initialBilletWeightKg: clampNumber(input.initialBilletWeightKg, 1, 5000, 120),
+    billetFt: clampNumber(input.billetFt, 0, 100, 5),
     hotBurningLossPct: clampNumber(input.hotBurningLossPct, 0, 20, 1.5),
     reheatBurningLossPct: clampNumber(input.reheatBurningLossPct, 0, 20, 3.0),
     headTailLossKg: clampNumber(input.headTailLossKg, 0, 500, 2.0),
@@ -255,6 +270,8 @@ export function sanitizeRollingPayload(input: RollingShiftPayload, recordId: num
       hourlyPcs: h.hourlyPcs,
       cumulativePcs: h.cumulativePcs,
       heatingType: h.heatingType,
+      billetFt: h.billetFt ?? null,
+      billetWeightKg: h.billetWeightKg ?? null,
       notes: h.notes,
     })),
     faultLogs,
@@ -315,6 +332,17 @@ function mapRollingDoc(docId: string, data: Record<string, any>): RollingShiftRe
       timeSlot: String(h.timeSlot ?? `Slot ${idx + 1}`),
       counterReading: h.counterReading === null || h.counterReading === undefined ? null : Number(h.counterReading),
       heatingType: (h.heatingType === 'Reheat (বাত্তি)' ? 'Reheat (বাত্তি)' : 'Hot Charging') as HeatingType,
+      billetFt:
+        h.billetFt === null || h.billetFt === undefined || !Number.isFinite(Number(h.billetFt)) || Number(h.billetFt) <= 0
+          ? null
+          : Number(h.billetFt),
+      billetWeightKg:
+        h.billetWeightKg === null ||
+        h.billetWeightKg === undefined ||
+        !Number.isFinite(Number(h.billetWeightKg)) ||
+        Number(h.billetWeightKg) <= 0
+          ? null
+          : Number(h.billetWeightKg),
       notes: String(h.notes ?? ''),
     })),
   );
@@ -335,6 +363,7 @@ function mapRollingDoc(docId: string, data: Record<string, any>): RollingShiftRe
     slotDurationMin: Number(data.slotDurationMin ?? 60),
     chargeType: safeChargeType(data.chargeType),
     initialBilletWeightKg: Number(data.initialBilletWeightKg ?? 120),
+    billetFt: Number(data.billetFt ?? 5),
     hotBurningLossPct: Number(data.hotBurningLossPct ?? 1.5),
     reheatBurningLossPct: Number(data.reheatBurningLossPct ?? 3.0),
     headTailLossKg: Number(data.headTailLossKg ?? 2.0),

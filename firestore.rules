@@ -155,6 +155,10 @@ service cloud.firestore {
         (data.initialBilletWeightKg is int || data.initialBilletWeightKg is float) &&
         data.initialBilletWeightKg >= 1 &&
         data.initialBilletWeightKg <= 5000 &&
+        (!('billetFt' in data) ||
+          ((data.billetFt is int || data.billetFt is float) &&
+            data.billetFt >= 0 &&
+            data.billetFt <= 100)) &&
         (data.hotBurningLossPct is int || data.hotBurningLossPct is float) &&
         data.hotBurningLossPct >= 0 &&
         data.hotBurningLossPct <= 20 &&
@@ -343,7 +347,7 @@ service cloud.firestore {
         ]) &&
         incoming().keys().hasOnly([
           'recordId', 'shiftDate', 'productSize', 'startTime', 'endTime', 'slotDurationMin',
-          'chargeType', 'initialBilletWeightKg', 'hotBurningLossPct', 'reheatBurningLossPct',
+          'chargeType', 'initialBilletWeightKg', 'billetFt', 'hotBurningLossPct', 'reheatBurningLossPct',
           'headTailLossKg', 'coldShearLossPct', 'notes', 'hourlyLogs', 'faultLogs',
           'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
@@ -361,7 +365,7 @@ service cloud.firestore {
         canEditRolling() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'recordId', 'shiftDate', 'productSize', 'startTime', 'endTime', 'slotDurationMin',
-          'chargeType', 'initialBilletWeightKg', 'hotBurningLossPct', 'reheatBurningLossPct',
+          'chargeType', 'initialBilletWeightKg', 'billetFt', 'hotBurningLossPct', 'reheatBurningLossPct',
           'headTailLossKg', 'coldShearLossPct', 'notes', 'hourlyLogs', 'faultLogs', 'updatedAt'
         ]);
 

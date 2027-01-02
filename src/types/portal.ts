@@ -37,6 +37,8 @@ export interface RollingHourlyLogItem {
   hourlyPcs: number;
   cumulativePcs: number;
   heatingType: HeatingType;
+  billetFt?: number | null;
+  billetWeightKg?: number | null;
   notes: string;
 }
 
@@ -57,6 +59,7 @@ export interface RollingShiftRecord {
   slotDurationMin: number;
   chargeType: ChargeType;
   initialBilletWeightKg: number;
+  billetFt: number;
   hotBurningLossPct: number;
   reheatBurningLossPct: number;
   headTailLossKg: number;

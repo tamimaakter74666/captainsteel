@@ -134,7 +134,11 @@
         },
         "initialBilletWeightKg": {
           "type": "number",
-          "description": "Initial billet weight in kg (1-5000)."
+          "description": "Default initial billet weight in kg (1-5000)."
+        },
+        "billetFt": {
+          "type": "number",
+          "description": "Default billet length in feet (0-100)."
         },
         "hotBurningLossPct": {
           "type": "number",
@@ -159,7 +163,7 @@
         },
         "hourlyLogs": {
           "type": "array",
-          "description": "Bounded array (max 96 entries) of hourly counter readings."
+          "description": "Bounded array (max 96 entries) of hourly counter readings with optional per-slot billetFt and billetWeightKg."
         },
         "faultLogs": {
           "type": "array",

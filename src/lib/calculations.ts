@@ -5,6 +5,13 @@ import type {
   SteelHeatRecord,
 } from '../types/portal.ts';
 
+export interface BilletSizeBreakdownItem {
+  billetFt: number;
+  billetWeightKg: number;
+  pcs: number;
+  inputKg: number;
+}
+
 export interface RollingShiftSummary {
   totalPcs: number;
   activeIntervals: number;
@@ -34,6 +41,8 @@ export interface RollingShiftSummary {
   totalLossMt: number;
   totalNetOutputKg: number;
   totalNetOutputMt: number;
+  hasMixedBilletSizes: boolean;
+  billetSizeBreakdown: BilletSizeBreakdownItem[];
   normalizedHourly: RollingHourlyLogItem[];
 }
 
@@ -55,6 +64,8 @@ export function normalizeHourlyLogs(
     timeSlot: string;
     counterReading: number | null;
     heatingType?: string;
+    billetFt?: number | null;
+    billetWeightKg?: number | null;
     notes?: string;
   }>,
 ): RollingHourlyLogItem[] {
@@ -65,6 +76,17 @@ export function normalizeHourlyLogs(
     const rawHeating = slot.heatingType === 'Reheat (বাত্তি)' ? 'Reheat (বাত্তি)' : 'Hot Charging';
     const rawNote = (slot.notes ?? '').trim();
     const customNote = isAutoCalcNote(rawNote) ? '' : rawNote;
+    const billetFt =
+      slot.billetFt !== null && slot.billetFt !== undefined && Number.isFinite(Number(slot.billetFt)) && Number(slot.billetFt) > 0
+        ? Number(slot.billetFt)
+        : null;
+    const billetWeightKg =
+      slot.billetWeightKg !== null &&
+      slot.billetWeightKg !== undefined &&
+      Number.isFinite(Number(slot.billetWeightKg)) &&
+      Number(slot.billetWeightKg) > 0
+        ? Number(slot.billetWeightKg)
+        : null;
     const reading =
       slot.counterReading === null || slot.counterReading === undefined || Number.isNaN(Number(slot.counterReading))
         ? null
@@ -79,6 +101,8 @@ export function normalizeHourlyLogs(
         hourlyPcs: 0,
         cumulativePcs: previousReading,
         heatingType: rawHeating as HeatingType,
+        billetFt,
+        billetWeightKg,
         notes: customNote,
       };
     }
@@ -92,6 +116,8 @@ export function normalizeHourlyLogs(
         hourlyPcs: 0,
         cumulativePcs: previousReading,
         heatingType: rawHeating as HeatingType,
+        billetFt,
+        billetWeightKg,
         notes: customNote,
       };
     }
@@ -108,6 +134,8 @@ export function normalizeHourlyLogs(
       hourlyPcs,
       cumulativePcs: reading,
       heatingType: rawHeating as HeatingType,
+      billetFt,
+      billetWeightKg,
       notes: customNote || calcNote,
     };
   });
@@ -118,6 +146,7 @@ export function calculateRollingShift(shift: {
   endTime?: string;
   slotDurationMin: number;
   initialBilletWeightKg: number;
+  billetFt?: number;
   hotBurningLossPct: number;
   reheatBurningLossPct: number;
   headTailLossKg: number;
@@ -128,10 +157,27 @@ export function calculateRollingShift(shift: {
     timeSlot: string;
     counterReading: number | null;
     heatingType?: string;
+    billetFt?: number | null;
+    billetWeightKg?: number | null;
     notes?: string;
   }>;
 }): RollingShiftSummary {
   const normalizedHourly = normalizeHourlyLogs(shift.hourlyLogs);
+
+  const rawBillet = Number(shift.initialBilletWeightKg);
+  const billetKg = Number.isFinite(rawBillet) && rawBillet > 0 ? rawBillet : 120;
+  const rawDefaultFt = Number(shift.billetFt);
+  const defaultBilletFt = Number.isFinite(rawDefaultFt) && rawDefaultFt > 0 ? rawDefaultFt : 5;
+  const kgPerFt = billetKg / defaultBilletFt;
+
+  const rawHotPct = Number(shift.hotBurningLossPct);
+  const hotPct = Number.isFinite(rawHotPct) && rawHotPct >= 0 ? rawHotPct : 1.5;
+  const rawReheatPct = Number(shift.reheatBurningLossPct);
+  const reheatPct = Number.isFinite(rawReheatPct) && rawReheatPct >= 0 ? rawReheatPct : 3.0;
+  const rawHeadTail = Number(shift.headTailLossKg);
+  const headTailKg = Number.isFinite(rawHeadTail) && rawHeadTail >= 0 ? rawHeadTail : 2.0;
+  const rawColdShear = Number(shift.coldShearLossPct);
+  const coldShearPct = Number.isFinite(rawColdShear) && rawColdShear >= 0 ? rawColdShear : 1.0;
 
   let totalPcs = 0;
   let hotChargingPcs = 0;
@@ -142,15 +188,15 @@ export function calculateRollingShift(shift: {
   let lowestHourlyPcs = Number.POSITIVE_INFINITY;
   let lowestSlotLabel = '—';
 
+  let totalInputKg = 0;
+  let hotBurningLossKg = 0;
+  let reheatBurningLossKg = 0;
+  const sizeMap = new Map<string, BilletSizeBreakdownItem>();
+
   for (const row of normalizedHourly) {
     if (row.counterReading !== null && row.counterReading > 0) {
       activeIntervals += 1;
       totalPcs = Math.max(totalPcs, row.cumulativePcs);
-      if (row.heatingType === 'Reheat (বাত্তি)') {
-        reheatPcs += row.hourlyPcs;
-      } else {
-        hotChargingPcs += row.hourlyPcs;
-      }
       if (row.hourlyPcs > highestHourlyPcs) {
         highestHourlyPcs = row.hourlyPcs;
         highestSlotLabel = row.timeSlot;
@@ -158,6 +204,43 @@ export function calculateRollingShift(shift: {
       if (row.hourlyPcs > 0 && row.hourlyPcs < lowestHourlyPcs) {
         lowestHourlyPcs = row.hourlyPcs;
         lowestSlotLabel = row.timeSlot;
+      }
+
+      const rowFt = row.billetFt !== null && row.billetFt !== undefined && row.billetFt > 0
+        ? row.billetFt
+        : defaultBilletFt;
+      const rowWeightKg =
+        row.billetWeightKg !== null && row.billetWeightKg !== undefined && row.billetWeightKg > 0
+          ? row.billetWeightKg
+          : row.billetFt !== null && row.billetFt !== undefined && row.billetFt > 0
+            ? Number((row.billetFt * kgPerFt).toFixed(2))
+            : billetKg;
+
+      const slotInputKg = row.hourlyPcs * rowWeightKg;
+      totalInputKg += slotInputKg;
+
+      if (row.heatingType === 'Reheat (বাত্তি)') {
+        reheatPcs += row.hourlyPcs;
+        reheatBurningLossKg += slotInputKg * (reheatPct / 100);
+      } else {
+        hotChargingPcs += row.hourlyPcs;
+        hotBurningLossKg += slotInputKg * (hotPct / 100);
+      }
+
+      if (row.hourlyPcs > 0) {
+        const key = `${rowFt.toFixed(2)}::${rowWeightKg.toFixed(2)}`;
+        const existing = sizeMap.get(key);
+        if (existing) {
+          existing.pcs += row.hourlyPcs;
+          existing.inputKg += slotInputKg;
+        } else {
+          sizeMap.set(key, {
+            billetFt: rowFt,
+            billetWeightKg: rowWeightKg,
+            pcs: row.hourlyPcs,
+            inputKg: slotInputKg,
+          });
+        }
       }
     }
   }
@@ -176,37 +259,36 @@ export function calculateRollingShift(shift: {
   const avgHourlyPcs = totalDurationHrs > 0 ? totalPcs / totalDurationHrs : 0;
   const avgPerActiveSlot = activeIntervals > 0 ? totalPcs / activeIntervals : 0;
 
-  const rawBillet = Number(shift.initialBilletWeightKg);
-  const billetKg = Number.isFinite(rawBillet) && rawBillet > 0 ? rawBillet : 120;
-  const rawHotPct = Number(shift.hotBurningLossPct);
-  const hotPct = Number.isFinite(rawHotPct) && rawHotPct >= 0 ? rawHotPct : 1.5;
-  const rawReheatPct = Number(shift.reheatBurningLossPct);
-  const reheatPct = Number.isFinite(rawReheatPct) && rawReheatPct >= 0 ? rawReheatPct : 3.0;
-  const rawHeadTail = Number(shift.headTailLossKg);
-  const headTailKg = Number.isFinite(rawHeadTail) && rawHeadTail >= 0 ? rawHeadTail : 2.0;
-  const rawColdShear = Number(shift.coldShearLossPct);
-  const coldShearPct = Number.isFinite(rawColdShear) && rawColdShear >= 0 ? rawColdShear : 1.0;
+  const billetSizeBreakdown = Array.from(sizeMap.values()).sort(
+    (a, b) => a.billetFt - b.billetFt || a.billetWeightKg - b.billetWeightKg,
+  );
+  const hasMixedBilletSizes = billetSizeBreakdown.length > 1;
 
-  const hotBurningLossKg = hotChargingPcs * billetKg * (hotPct / 100);
-  const reheatBurningLossKg = reheatPcs * billetKg * (reheatPct / 100);
+  // Handle legacy shifts where cumulative counter reading exceeds summed hourlyPcs (none expected, safe fallback)
+  const countedPcs = hotChargingPcs + reheatPcs;
+  if (totalPcs > countedPcs) {
+    const diffPcs = totalPcs - countedPcs;
+    totalInputKg += diffPcs * billetKg;
+    hotBurningLossKg += diffPcs * billetKg * (hotPct / 100);
+  }
+
   const totalBurningLossKg = hotBurningLossKg + reheatBurningLossKg;
   const totalBurningLossMt = totalBurningLossKg / 1000;
-
-  const totalInputKg = totalPcs * billetKg;
   const totalInputMt = totalInputKg / 1000;
   const effectiveBurningLossPct = totalInputKg > 0 ? (totalBurningLossKg / totalInputKg) * 100 : 0;
 
-  const perBilletBurningLossKg = billetKg * (effectiveBurningLossPct / 100);
-  const perBilletColdShearKg = billetKg * (coldShearPct / 100);
-  const perBilletTotalLossKg = perBilletBurningLossKg + headTailKg + perBilletColdShearKg;
-  const perBilletNetFinishedKg = billetKg - perBilletTotalLossKg;
-
+  const avgBilletKg = totalPcs > 0 ? totalInputKg / totalPcs : billetKg;
   const totalHeadTailKg = totalPcs * headTailKg;
-  const totalColdShearKg = totalPcs * perBilletColdShearKg;
+  const totalColdShearKg = totalInputKg * (coldShearPct / 100);
   const totalLossKg = totalBurningLossKg + totalHeadTailKg + totalColdShearKg;
   const totalLossMt = totalLossKg / 1000;
   const totalNetOutputKg = totalInputKg - totalLossKg;
   const totalNetOutputMt = totalNetOutputKg / 1000;
+
+  const perBilletBurningLossKg = avgBilletKg * (effectiveBurningLossPct / 100);
+  const perBilletColdShearKg = avgBilletKg * (coldShearPct / 100);
+  const perBilletTotalLossKg = perBilletBurningLossKg + headTailKg + perBilletColdShearKg;
+  const perBilletNetFinishedKg = avgBilletKg - perBilletTotalLossKg;
 
   return {
     totalPcs,
@@ -225,7 +307,7 @@ export function calculateRollingShift(shift: {
     reheatBurningLossKg,
     totalBurningLossKg,
     totalBurningLossMt,
-    perBilletInitialKg: billetKg,
+    perBilletInitialKg: avgBilletKg,
     perBilletBurningLossKg,
     perBilletHeadTailKg: headTailKg,
     perBilletColdShearKg,
@@ -237,6 +319,8 @@ export function calculateRollingShift(shift: {
     totalLossMt,
     totalNetOutputKg,
     totalNetOutputMt,
+    hasMixedBilletSizes,
+    billetSizeBreakdown,
     normalizedHourly,
   };
 }

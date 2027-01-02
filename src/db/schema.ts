@@ -30,6 +30,7 @@ export const rollingShifts = pgTable('rolling_shifts', {
   initialBilletWeightKg: numeric('initial_billet_weight_kg', { precision: 10, scale: 2 })
     .notNull()
     .default('120.00'),
+  billetFt: numeric('billet_ft', { precision: 6, scale: 2 }).notNull().default('5.00'),
   hotBurningLossPct: numeric('hot_burning_loss_pct', { precision: 6, scale: 3 })
     .notNull()
     .default('1.500'),
@@ -60,6 +61,8 @@ export const rollingHourlyLogs = pgTable('rolling_hourly_logs', {
   hourlyPcs: integer('hourly_pcs').notNull().default(0),
   cumulativePcs: integer('cumulative_pcs').notNull().default(0),
   heatingType: text('heating_type').notNull().default('Hot Charging'), // 'Hot Charging' | 'Reheat (বাত্তি)'
+  billetFt: numeric('billet_ft', { precision: 6, scale: 2 }),
+  billetWeightKg: numeric('billet_weight_kg', { precision: 10, scale: 2 }),
   notes: text('notes').notNull().default(''),
 });
 

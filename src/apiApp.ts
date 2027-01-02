@@ -28,6 +28,7 @@ const rollingShiftSchema = z.object({
   slotDurationMin: z.coerce.number().int().min(15).max(1440),
   chargeType: z.enum(['Hot Charging', 'Reheat (বাত্তি)', 'Both']),
   initialBilletWeightKg: z.coerce.number().min(1).max(5000),
+  billetFt: z.coerce.number().min(0).max(100).optional().default(5),
   hotBurningLossPct: z.coerce.number().min(0).max(20),
   reheatBurningLossPct: z.coerce.number().min(0).max(20),
   headTailLossKg: z.coerce.number().min(0).max(500),
@@ -43,6 +44,14 @@ const rollingShiftSchema = z.object({
           z.union([z.null(), z.coerce.number().int().min(0).max(100000)]),
         ),
         heatingType: z.enum(['Hot Charging', 'Reheat (বাত্তি)']),
+        billetFt: z.preprocess(
+          (val) => (val === null || val === undefined || val === '' ? null : val),
+          z.union([z.null(), z.coerce.number().min(0).max(100)]),
+        ),
+        billetWeightKg: z.preprocess(
+          (val) => (val === null || val === undefined || val === '' ? null : val),
+          z.union([z.null(), z.coerce.number().min(1).max(5000)]),
+        ),
         notes: z.string().max(300).optional().default(''),
       }),
     )
